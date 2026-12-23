@@ -1,0 +1,11 @@
+name: Publish Docker image
+
+on:
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Scaffold placeholder
+        run: echo "TODO: Configure Docker image publishing."
