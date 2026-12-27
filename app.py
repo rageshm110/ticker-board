@@ -176,8 +176,6 @@ def _on_mqtt_message(client, userdata, msg):
 
 def start_mqtt_loop() -> None:
     client = mqtt.Client()
-    if MQTT_USERNAME:
-        client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
     client.on_connect = _on_mqtt_connect
     client.on_message = _on_mqtt_message
     try:
@@ -185,7 +183,6 @@ def start_mqtt_loop() -> None:
         client.loop_forever()
     except Exception as exc:
         logging.error(f"MQTT connection error ({MQTT_BROKER}:{MQTT_PORT}): {exc}")
-
 
 # ===================== FastAPI Lifespan & Routes =====================
 @asynccontextmanager
