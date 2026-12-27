@@ -25,11 +25,9 @@ IST = ZoneInfo("Asia/Kolkata")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 TICKERS_FILE = Path(os.getenv("TICKERS_FILE", str(DATA_DIR / "tickers.json")))
 
-MQTT_BROKER = os.getenv("MQTT_BROKER", "192.168.0.176")  # Set in docker-compose.yml
+MQTT_BROKER = os.getenv("MQTT_BROKER", "192.168.0.176")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 MQTT_TOPIC = os.getenv("MQTT_TOPIC", "env/nicla")
-# MQTT_USERNAME = os.getenv("MQTT_USERNAME", "")
-# MQTT_PASSWORD = os.getenv("MQTT_PASSWORD", "")
 
 DEFAULT_TICKERS: List[Dict[str, str]] = [
     {"symbol": "SEDEMAC.NS", "label": "SEDEMAC"},
@@ -128,7 +126,7 @@ async def refresh_all_quotes() -> None:
         for t in tickers:
             result = await fetch_one(client, t["symbol"], t["label"])
             quotes_cache[result["symbol"]] = result
-            await asyncio.sleep(0.25)  # Stagger to avoid Yahoo rate-limiting
+            await asyncio.sleep(0.25)  # Gentle stagger to avoid Yahoo rate-limiting
 
     last_updated = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
     logging.info(f"Updated {len(tickers)} tickers at {last_updated}")
@@ -157,17 +155,22 @@ def _on_mqtt_connect(client, userdata, flags, rc):
 def _on_mqtt_message(client, userdata, msg):
     try:
         payload = json.loads(msg.payload.decode("utf-8"))
+        # Matches Nicla Sense Env payload: {"temp":32.2,"hum":69.4,"iaq":1.0,"eco2":400}
         env_cache["temp"] = round(
             float(payload.get("temp", payload.get("temperature", env_cache["temp"]))), 1
         )
         env_cache["humidity"] = round(
-            float(payload.get("humidity", env_cache["humidity"])), 1
+            float(payload.get("humidity", payload.get("hum", env_cache["humidity"]))), 1
         )
         env_cache["iaq"] = int(
-            payload.get("iaq", payload.get("indoor_air_quality", env_cache["iaq"]))
+            float(payload.get("iaq", payload.get("indoor_air_quality", env_cache["iaq"])))
         )
-        env_cache["tvoc"] = int(payload.get("tvoc", env_cache["tvoc"]))
-        env_cache["eco2"] = int(payload.get("eco2", payload.get("co2", env_cache["eco2"])))
+        env_cache["tvoc"] = int(
+            float(payload.get("tvoc", payload.get("voc", env_cache["tvoc"])))
+        )
+        env_cache["eco2"] = int(
+            float(payload.get("eco2", payload.get("co2", env_cache["eco2"])))
+        )
         env_cache["last_updated"] = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
         env_cache["valid"] = True
     except Exception as exc:
@@ -184,16 +187,15 @@ def start_mqtt_loop() -> None:
     except Exception as exc:
         logging.error(f"MQTT connection error ({MQTT_BROKER}:{MQTT_PORT}): {exc}")
 
+
 # ===================== FastAPI Lifespan & Routes =====================
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Start background MQTT listener
     mqtt_thread = threading.Thread(target=start_mqtt_loop, daemon=True)
     mqtt_thread.start()
 
-    # Start background stock quote poller
     poll_task = asyncio.create_task(quote_scheduler())
     try:
         yield
