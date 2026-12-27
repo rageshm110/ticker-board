@@ -8,4 +8,6 @@ services:
       - ./data:/app/data
     environment:
       - TZ=Asia/Kolkata
+      - MQTT_BROKER=192.168.0.176
+      - MQTT_TOPIC=env/nicla
     restart: unless-stopped
