@@ -1,7 +1,11 @@
 services:
   ticker-board:
-    build: .
+    image: rtrm110/ticker-board:latest
+    container_name: ticker-board
     ports:
-      - "8000:8000"
+      - "8050:8050"
     volumes:
       - ./data:/app/data
+    environment:
+      - TZ=Asia/Kolkata
+    restart: unless-stopped
