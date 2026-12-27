@@ -67,45 +67,54 @@ def is_market_open() -> bool:
 async def fetch_one(client: httpx.AsyncClient, symbol: str, label: str) -> dict:
     encoded = quote(symbol, safe="")
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{encoded}?interval=1d&range=1d"
-    try:
-        resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0 (TickerBoard/1.0)"}, timeout=10.0)
-        resp.raise_for_status()
-        meta = resp.json()["chart"]["result"][0]["meta"]
-        price = float(meta.get("regularMarketPrice", 0.0))
-        prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or 0.0)
-        change = price - prev_close if prev_close else 0.0
-        pct = (change / prev_close) * 100.0 if prev_close else 0.0
-        return {
-            "symbol": symbol,
-            "label": label,
-            "price": round(price, 2),
-            "change": round(change, 2),
-            "pct_change": round(pct, 2),
-            "valid": price > 0,
-        }
-    except Exception as e:
-        logging.warning(f"Fetch failed for {symbol}: {e}")
-        return {
-            "symbol": symbol,
-            "label": label,
-            "price": 0.0,
-            "change": 0.0,
-            "pct_change": 0.0,
-            "valid": False,
-        }
+    headers = {"User-Agent": "Mozilla/5.0 (TickerBoard/1.0)"}
+
+    for attempt in range(2):
+        try:
+            resp = await client.get(url, headers=headers, timeout=10.0)
+            resp.raise_for_status()
+            meta = resp.json()["chart"]["result"][0]["meta"]
+            price = float(meta.get("regularMarketPrice", 0.0))
+            prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or 0.0)
+            change = price - prev_close if prev_close else 0.0
+            pct = (change / prev_close) * 100.0 if prev_close else 0.0
+            if price > 0:
+                return {
+                    "symbol": symbol,
+                    "label": label,
+                    "price": round(price, 2),
+                    "change": round(change, 2),
+                    "pct_change": round(pct, 2),
+                    "valid": True,
+                }
+        except Exception as e:
+            logging.warning(f"Fetch failed for {symbol} (attempt {attempt + 1}): {e}")
+            await asyncio.sleep(0.5)
+
+    # Fallback: keep previous valid quote if we already have one
+    if symbol in quotes_cache and quotes_cache[symbol].get("valid"):
+        return quotes_cache[symbol]
+
+    return {
+        "symbol": symbol,
+        "label": label,
+        "price": 0.0,
+        "change": 0.0,
+        "pct_change": 0.0,
+        "valid": False,
+    }
 
 
 async def refresh_all_quotes():
     global last_updated
     tickers = load_tickers()
     async with httpx.AsyncClient() as client:
-        tasks = [fetch_one(client, t["symbol"], t["label"]) for t in tickers]
-        results = await asyncio.gather(*tasks)
-    for r in results:
-        quotes_cache[r["symbol"]] = r
+        for t in tickers:
+            result = await fetch_one(client, t["symbol"], t["label"])
+            quotes_cache[result["symbol"]] = result
+            await asyncio.sleep(0.25)  # Gentle stagger to avoid Yahoo rate-limiting
     last_updated = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
-    logging.info(f"Updated {len(results)} tickers at {last_updated}")
-
+    logging.info(f"Updated {len(tickers)} tickers at {last_updated}")
 
 async def poller_loop():
     while True:
