@@ -386,13 +386,33 @@ def kiosk_view():
 <style>
   :root {
     --blue: #1951FF;
+    --header-bg: #1951FF;
     --magenta: #E6007B;
     --green: #00A854;
+    --amber: #D97706;
     --bg: #F4F6FA;
     --card: #FFFFFF;
+    --footer-bg: #EAEEF5;
     --text: #141824;
     --muted: #6B7280;
     --border: #E2E6EE;
+    --btn-border: rgba(255, 255, 255, 0.35);
+    --btn-bg: rgba(255, 255, 255, 0.14);
+  }
+  [data-theme="dark"] {
+    --blue: #3B82F6;
+    --header-bg: #0F172A;
+    --magenta: #F43F5E;
+    --green: #22C55E;
+    --amber: #F59E0B;
+    --bg: #0B1120;
+    --card: #111827;
+    --footer-bg: #0F172A;
+    --text: #F1F5F9;
+    --muted: #94A3B8;
+    --border: #1E293B;
+    --btn-border: rgba(255, 255, 255, 0.2);
+    --btn-bg: rgba(255, 255, 255, 0.08);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
@@ -406,7 +426,7 @@ def kiosk_view():
     cursor: none;
   }
   header {
-    background: var(--blue);
+    background: var(--header-bg);
     color: #fff;
     padding: 16px 28px;
     display: flex;
@@ -414,11 +434,23 @@ def kiosk_view():
     align-items: center;
     font-size: 1.4rem;
     font-weight: 700;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   }
   .header-right {
     display: flex;
     align-items: center;
     gap: 20px;
+  }
+  .theme-btn {
+    background: var(--btn-bg);
+    color: #fff;
+    border: 1px solid var(--btn-border);
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-family: inherit;
+    font-size: 0.85rem;
+    font-weight: 700;
+    cursor: pointer;
   }
   .status {
     display: flex;
@@ -555,7 +587,7 @@ def kiosk_view():
     filter: grayscale(0.3);
   }
   footer {
-    background: #EAEEF5;
+    background: var(--footer-bg);
     border-top: 1px solid var(--border);
     padding: 10px 28px;
     display: flex;
@@ -573,6 +605,7 @@ def kiosk_view():
   <header>
     <div>TICKER BOARD</div>
     <div class="header-right">
+      <button id="theme-toggle" class="theme-btn" onclick="toggleTheme()">LIGHT</button>
       <div class="status"><span id="dot" class="dot"></span><span id="mkt">CLOSED</span></div>
     </div>
   </header>
@@ -591,6 +624,26 @@ def kiosk_view():
     <span id="ts-env">Nicla Env: --</span>
   </footer>
 <script>
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  localStorage.setItem('kiosk_theme', theme);
+  const btn = document.getElementById('theme-toggle');
+  if (btn) btn.textContent = theme === 'dark' ? 'LIGHT' : 'DARK';
+}
+
+function toggleTheme() {
+  const current = document.documentElement.getAttribute('data-theme') || 'dark';
+  applyTheme(current === 'dark' ? 'light' : 'dark');
+  loadQuotes();
+  loadEnv();
+}
+
+(function initTheme() {
+  const params = new URLSearchParams(window.location.search);
+  const saved = params.get('theme') || localStorage.getItem('kiosk_theme') || 'dark';
+  applyTheme(saved === 'light' ? 'light' : 'dark');
+})();
+
 async function loadQuotes() {
   try {
     const r = await fetch('/api/quotes');
@@ -613,8 +666,10 @@ async function loadQuotes() {
       </div>`;
     }).join('');
 
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
     const t = d.trend || {status: 'Confirmed Uptrend', color: '#00A854', bg: '#ECFDF3', dist_days: 0, note: '', hint: ''};
-    const trendCard = `<div class="card trend-card" style="border-left-color:${t.color};background:${t.bg};">
+    const tBg = isDark ? 'var(--card)' : t.bg;
+    const trendCard = `<div class="card trend-card" style="border-left-color:${t.color};background:${tBg};">
       <div class="card-top">
         <span class="label">MARKET TREND</span>
         <span class="dist-pill" style="background:${t.color};">${t.dist_days} DIST</span>
@@ -687,8 +742,9 @@ async function loadEnv() {
       { max: 99999, label: 'VENTILATE', color: '#E6007B', bg: '#FDF2F8' },
     ]);
 
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
     const card = (name, val, unit, st, sub = '') => `
-      <div class="env-card" style="border-left-color:${st.color};background:${st.bg};">
+      <div class="env-card" style="border-left-color:${st.color};background:${isDark ? 'var(--card)' : st.bg};">
         <div class="env-left">
           <div>
             <span class="label">${name}</span>
