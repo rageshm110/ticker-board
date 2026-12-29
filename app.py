@@ -4,6 +4,7 @@ import logging
 import os
 import threading
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, time as dtime
 from pathlib import Path
@@ -48,11 +49,18 @@ DEFAULT_TICKERS: List[Dict[str, str]] = [
     {"symbol": "^BSESN", "label": "SENSEX"},
 ]
 
+TREND_ORDER = [
+    "Market in Correction",
+    "Rally Attempt",
+    "Uptrend Under Pressure",
+    "Confirmed Uptrend",
+]
+
 TREND_META = {
-    "Confirmed Uptrend": {"color": "#00A854", "bg": "#ECFDF3", "hint": "Best time to buy breakouts"},
-    "Uptrend Under Pressure": {"color": "#D97706", "bg": "#FFFBEB", "hint": "Distribution days rising; caution"},
-    "Rally Attempt": {"color": "#1951FF", "bg": "#EEF2FF", "hint": "Wait for follow-through day"},
-    "Market in Correction": {"color": "#E6007B", "bg": "#FDF2F8", "hint": "Avoid fresh buys; preserve capital"},
+    "Confirmed Uptrend": {"color": "#22C55E", "bg": "#ECFDF3", "hint": "Best time to buy breakouts", "idx": 3},
+    "Uptrend Under Pressure": {"color": "#F59E0B", "bg": "#FFFBEB", "hint": "Distribution days rising; caution", "idx": 2},
+    "Rally Attempt": {"color": "#3B82F6", "bg": "#EEF2FF", "hint": "Wait for follow-through day", "idx": 1},
+    "Market in Correction": {"color": "#F43F5E", "bg": "#FDF2F8", "hint": "Avoid fresh buys; preserve capital", "idx": 0},
 }
 
 DEFAULT_TREND: dict = {
@@ -97,6 +105,8 @@ env_cache: dict = {
     "valid": False,
 }
 last_env_ts: float = 0.0
+# Rolling history for ~1h deltas: tuples of (epoch_ts, temp, humidity)
+env_history: deque = deque(maxlen=720)
 
 weather_cache: dict = {
     "location": WEATHER_LABEL,
@@ -167,7 +177,7 @@ def load_trend() -> dict:
     if base["status"] not in TREND_META:
         base["status"] = "Confirmed Uptrend"
     meta = TREND_META[base["status"]]
-    return {**base, "color": meta["color"], "bg": meta["bg"], "hint": meta["hint"]}
+    return {**base, **meta}
 
 
 def save_trend(trend: MarketTrendIn) -> dict:
@@ -184,22 +194,63 @@ def save_trend(trend: MarketTrendIn) -> dict:
     return load_trend()
 
 
+def compute_env_deltas() -> dict:
+    if not env_history:
+        return {"temp_delta": None, "hum_delta": None, "ref_label": ""}
+    now_ts = time.time()
+    target_ts = now_ts - 3600
+    # Pick oldest entry within last hour, or the entry closest to 1h ago
+    ref = min(env_history, key=lambda x: abs(x[0] - target_ts))
+    age_min = max(1, int((now_ts - ref[0]) / 60))
+    if age_min < 2:
+        return {"temp_delta": None, "hum_delta": None, "ref_label": ""}
+    label = "vs 1h ago" if age_min >= 50 else f"vs {age_min}m ago"
+    return {
+        "temp_delta": round(env_cache["temp"] - ref[1], 1),
+        "hum_delta": round(env_cache["humidity"] - ref[2], 1),
+        "ref_label": label,
+    }
+
+
+def downsample(points: List[float], target: int = 32) -> List[float]:
+    if len(points) <= target:
+        return [round(p, 2) for p in points]
+    step = (len(points) - 1) / (target - 1)
+    return [round(points[int(round(i * step))], 2) for i in range(target)]
+
+
 # ===================== Yahoo Finance Polling =====================
 async def fetch_one(client: httpx.AsyncClient, symbol: str, label: str) -> dict:
     encoded = quote(symbol, safe="")
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{encoded}?interval=1d&range=1d"
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{encoded}?interval=5m&range=1d"
     headers = {"User-Agent": "Mozilla/5.0 (TickerBoard/1.0)"}
 
     for attempt in range(2):
         try:
             resp = await client.get(url, headers=headers, timeout=10.0)
             resp.raise_for_status()
-            meta = resp.json()["chart"]["result"][0]["meta"]
+            res = resp.json()["chart"]["result"][0]
+            meta = res["meta"]
 
             price = float(meta.get("regularMarketPrice", 0.0))
             prev_close = float(
                 meta.get("chartPreviousClose") or meta.get("previousClose") or 0.0
             )
+            day_low = float(meta.get("regularMarketDayLow") or price)
+            day_high = float(meta.get("regularMarketDayHigh") or price)
+
+            raw_closes = (
+                res.get("indicators", {})
+                .get("quote", [{}])[0]
+                .get("close", [])
+            )
+            closes = [float(c) for c in raw_closes if c is not None]
+            spark = downsample(closes, 34) if closes else []
+
+            if closes:
+                day_low = min(day_low, min(closes))
+                day_high = max(day_high, max(closes))
+
             change = price - prev_close if prev_close else 0.0
             pct = (change / prev_close) * 100.0 if prev_close else 0.0
 
@@ -208,8 +259,12 @@ async def fetch_one(client: httpx.AsyncClient, symbol: str, label: str) -> dict:
                     "symbol": symbol,
                     "label": label,
                     "price": round(price, 2),
+                    "prev_close": round(prev_close, 2),
+                    "day_low": round(day_low, 2),
+                    "day_high": round(day_high, 2),
                     "change": round(change, 2),
                     "pct_change": round(pct, 2),
+                    "spark": spark,
                     "valid": True,
                 }
         except Exception as exc:
@@ -225,8 +280,12 @@ async def fetch_one(client: httpx.AsyncClient, symbol: str, label: str) -> dict:
         "symbol": symbol,
         "label": label,
         "price": 0.0,
+        "prev_close": 0.0,
+        "day_low": 0.0,
+        "day_high": 0.0,
         "change": 0.0,
         "pct_change": 0.0,
+        "spark": [],
         "valid": False,
     }
 
@@ -304,24 +363,19 @@ def _on_mqtt_message(client, userdata, msg):
     global last_env_ts
     try:
         payload = json.loads(msg.payload.decode("utf-8"))
-        env_cache["temp"] = round(
-            float(payload.get("temp", payload.get("temperature", env_cache["temp"]))), 1
-        )
-        env_cache["humidity"] = round(
-            float(payload.get("humidity", payload.get("hum", env_cache["humidity"]))), 1
-        )
-        env_cache["iaq"] = int(
-            float(payload.get("iaq", payload.get("indoor_air_quality", env_cache["iaq"])))
-        )
-        env_cache["tvoc"] = int(
-            float(payload.get("tvoc", payload.get("voc", env_cache["tvoc"])))
-        )
-        env_cache["eco2"] = int(
-            float(payload.get("eco2", payload.get("co2", env_cache["eco2"])))
-        )
+        temp = round(float(payload.get("temp", payload.get("temperature", env_cache["temp"]))), 1)
+        hum = round(float(payload.get("humidity", payload.get("hum", env_cache["humidity"]))), 1)
+        env_cache["temp"] = temp
+        env_cache["humidity"] = hum
+        env_cache["iaq"] = int(float(payload.get("iaq", payload.get("indoor_air_quality", env_cache["iaq"]))))
+        env_cache["tvoc"] = int(float(payload.get("tvoc", payload.get("voc", env_cache["tvoc"]))))
+        env_cache["eco2"] = int(float(payload.get("eco2", payload.get("co2", env_cache["eco2"]))))
         env_cache["last_updated"] = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
         env_cache["valid"] = True
-        last_env_ts = time.time()
+        now_ts = time.time()
+        last_env_ts = now_ts
+        if not env_history or (now_ts - env_history[-1][0]) >= 30:
+            env_history.append((now_ts, temp, hum))
     except Exception as exc:
         logging.warning(f"MQTT parse error on {msg.topic}: {exc}")
 
@@ -382,8 +436,12 @@ async def get_quotes():
                     "symbol": sym,
                     "label": t["label"],
                     "price": 0.0,
+                    "prev_close": 0.0,
+                    "day_low": 0.0,
+                    "day_high": 0.0,
                     "change": 0.0,
                     "pct_change": 0.0,
+                    "spark": [],
                     "valid": False,
                 }
             )
@@ -401,7 +459,8 @@ async def get_quotes():
 async def get_env():
     age_sec = int(time.time() - last_env_ts) if last_env_ts > 0 else -1
     stale = (age_sec < 0) or (age_sec > ENV_STALE_SEC)
-    return JSONResponse({**env_cache, "age_sec": age_sec, "stale": stale})
+    deltas = compute_env_deltas()
+    return JSONResponse({**env_cache, "age_sec": age_sec, "stale": stale, **deltas})
 
 
 @app.get("/api/weather")
@@ -470,33 +529,31 @@ def kiosk_view():
 <title>Ticker Board Kiosk</title>
 <style>
   :root {
-    --blue: #1951FF;
-    --header-bg: #1951FF;
-    --magenta: #E6007B;
-    --green: #00A854;
+    --pos: #16A34A;
+    --neg: #E11D48;
     --amber: #D97706;
-    --bg: #F4F6FA;
+    --blue: #2563EB;
+    --bg: #F1F5F9;
+    --panel: #E2E8F0;
     --card: #FFFFFF;
-    --footer-bg: #EAEEF5;
-    --text: #141824;
-    --muted: #6B7280;
-    --border: #E2E6EE;
-    --btn-border: rgba(255, 255, 255, 0.35);
-    --btn-bg: rgba(255, 255, 255, 0.14);
+    --card-border: #CBD5E1;
+    --track: #E2E8F0;
+    --text: #0F172A;
+    --muted: #64748B;
+    --btn-bg: rgba(15, 23, 42, 0.06);
   }
   [data-theme="dark"] {
-    --blue: #3B82F6;
-    --header-bg: #0F172A;
-    --magenta: #F43F5E;
-    --green: #22C55E;
+    --pos: #22C55E;
+    --neg: #F43F5E;
     --amber: #F59E0B;
-    --bg: #0B1120;
-    --card: #111827;
-    --footer-bg: #0F172A;
+    --blue: #3B82F6;
+    --bg: #0D131D;
+    --panel: #141C28;
+    --card: #192231;
+    --card-border: #283448;
+    --track: #283448;
     --text: #F1F5F9;
-    --muted: #94A3B8;
-    --border: #1E293B;
-    --btn-border: rgba(255, 255, 255, 0.2);
+    --muted: #8FA0B8;
     --btn-bg: rgba(255, 255, 255, 0.08);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -505,265 +562,375 @@ def kiosk_view():
     background: var(--bg);
     color: var(--text);
     height: 100vh;
-    display: flex;
-    flex-direction: column;
+    padding: 18px;
     overflow: hidden;
     cursor: none;
   }
-  header {
-    background: var(--header-bg);
-    color: #fff;
-    padding: 16px 28px;
+  .board {
+    height: 100%;
+    display: grid;
+    grid-template-columns: 1.48fr 1fr;
+    gap: 18px;
+  }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--card-border);
+    border-radius: 14px;
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-height: 0;
+  }
+  .panel-hdr {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    font-size: 1.4rem;
+    font-size: 1rem;
     font-weight: 700;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    color: var(--muted);
+    letter-spacing: 0.06em;
+    height: 28px;
   }
-  .header-right {
+  .hdr-right {
     display: flex;
     align-items: center;
-    gap: 20px;
+    gap: 14px;
+  }
+  .clock {
+    font-size: 1rem;
+    color: var(--text);
+    font-weight: 600;
   }
   .theme-btn {
     background: var(--btn-bg);
-    color: #fff;
-    border: 1px solid var(--btn-border);
-    border-radius: 8px;
-    padding: 6px 12px;
+    color: var(--text);
+    border: 1px solid var(--card-border);
+    border-radius: 6px;
+    padding: 3px 10px;
     font-family: inherit;
-    font-size: 0.85rem;
+    font-size: 0.72rem;
     font-weight: 700;
     cursor: pointer;
   }
-  .status {
-    display: flex;
+  .live-pill {
+    display: inline-flex;
     align-items: center;
-    gap: 10px;
-    font-size: 1.05rem;
-    font-weight: 500;
+    gap: 6px;
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: var(--pos);
   }
-  .dot {
-    width: 12px;
-    height: 12px;
+  .live-dot {
+    width: 9px;
+    height: 9px;
     border-radius: 50%;
-    background: #CBD5E1;
+    background: var(--pos);
   }
-  .dot.live { background: #22C55E; }
-  main {
+  .stale-pill {
+    background: rgba(245, 158, 11, 0.16);
+    color: var(--amber);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 0.75rem;
+    font-weight: 700;
+  }
+  /* Left Panel: 2x3 Stock & Trend Grid */
+  .stocks-grid {
     flex: 1;
-    padding: 20px 28px;
     display: grid;
-    grid-template-columns: 2fr 1fr;
-    gap: 24px;
-    overflow: hidden;
-    align-items: stretch;
-  }
-  .col-wrap {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
+    grid-template-columns: repeat(2, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+    gap: 14px;
     min-height: 0;
   }
-  .section-title {
+  .stock-card {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 16px 18px 14px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: 0;
+  }
+  .stock-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex: 1;
+  }
+  .stock-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .stock-lbl {
     font-size: 0.95rem;
+    font-weight: 700;
+    color: var(--muted);
+    letter-spacing: 0.04em;
+  }
+  .stock-price {
+    font-size: clamp(1.7rem, 2.35vw, 2.35rem);
+    font-weight: 700;
+    color: var(--text);
+    line-height: 1.05;
+  }
+  .stock-chg {
+    font-size: 0.88rem;
+    font-weight: 600;
+  }
+  .spark-wrap {
+    width: 44%;
+    height: 68px;
+    flex-shrink: 0;
+  }
+  .range-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.78rem;
+    color: var(--muted);
+    margin-top: 8px;
+  }
+  .range-track {
+    flex: 1;
+    height: 4px;
+    background: var(--track);
+    border-radius: 99px;
+    position: relative;
+  }
+  .range-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    height: 100%;
+    border-radius: 99px;
+  }
+  .range-dot {
+    position: absolute;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    border: 2px solid var(--card);
+  }
+  /* Market Trend Card */
+  .trend-card {
+    background: var(--card);
+    border: 1.5px solid var(--pos);
+    border-radius: 12px;
+    padding: 16px 18px 14px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: 0;
+  }
+  .trend-title {
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: var(--muted);
+    letter-spacing: 0.05em;
+  }
+  .trend-main {
+    font-size: clamp(1.35rem, 1.9vw, 1.8rem);
+    font-weight: 700;
+    margin-top: 4px;
+  }
+  .trend-dist {
+    font-size: 0.78rem;
+    color: var(--muted);
+    letter-spacing: 0.04em;
+    margin-top: 2px;
+  }
+  .trend-segs {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .trend-seg {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 0.68rem;
+    color: var(--muted);
+    text-align: center;
+  }
+  .trend-bar {
+    height: 7px;
+    border-radius: 99px;
+    background: var(--track);
+  }
+  .trend-seg.active {
+    color: var(--text);
+    font-weight: 700;
+  }
+  .trend-note {
+    font-size: 0.76rem;
+    color: var(--muted);
+    margin-top: 6px;
+  }
+  /* Right Panel: 2x2 Env Grid + Full-width Weather Card */
+  .env-grid {
+    flex: 2.05;
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    grid-template-rows: repeat(2, 1fr);
+    gap: 14px;
+    min-height: 0;
+  }
+  .env-card {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: 0;
+  }
+  .env-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .env-name {
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: var(--muted);
+    letter-spacing: 0.04em;
+  }
+  .env-badge {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid;
+  }
+  .env-value-row {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+  }
+  .env-val {
+    font-size: clamp(1.85rem, 2.5vw, 2.4rem);
+    font-weight: 700;
+    line-height: 1.05;
+  }
+  .env-unit {
+    font-size: 1rem;
+    color: var(--muted);
+  }
+  .gauge-track {
+    height: 7px;
+    border-radius: 99px;
+    background: var(--track);
+    position: relative;
+    overflow: hidden;
+  }
+  .gauge-fill {
+    height: 100%;
+    border-radius: 99px;
+  }
+  .gauge-marker {
+    position: absolute;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 4px;
+    height: 13px;
+    border-radius: 2px;
+    background: var(--text);
+  }
+  .env-foot {
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+  .env-stale {
+    opacity: 0.55;
+    filter: grayscale(0.35);
+  }
+  .weather-card {
+    flex: 1;
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 16px 20px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: 0;
+  }
+  .weather-hdr {
+    font-size: 0.85rem;
     font-weight: 700;
     color: var(--muted);
     letter-spacing: 0.05em;
     display: flex;
     justify-content: space-between;
-    align-items: center;
-    height: 28px;
   }
-  .grid-stocks {
-    flex: 1;
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    grid-template-rows: repeat(3, 1fr);
+  .weather-body {
+    display: flex;
+    align-items: center;
     gap: 16px;
-    min-height: 0;
-  }
-  .card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 20px 22px;
-    border-left: 6px solid var(--blue);
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    min-height: 0;
-  }
-  .card.neg { border-left-color: var(--magenta); }
-  .card-top {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-  .label { font-size: 1.05rem; font-weight: 700; color: var(--muted); }
-  .pill {
-    padding: 6px 12px;
-    border-radius: 6px;
-    color: #fff;
-    font-size: 0.98rem;
-    font-weight: 700;
-    background: var(--blue);
-  }
-  .pill.neg { background: var(--magenta); }
-  .price { font-size: 2.5rem; font-weight: 700; margin-top: 8px; }
-  .chg { font-size: 1.05rem; font-weight: 600; color: var(--blue); margin-top: 4px; }
-  .chg.neg { color: var(--magenta); }
-  .trend-card {
-    border-left: 6px solid var(--green);
-    justify-content: space-between;
-  }
-  .trend-status {
-    font-size: 1.65rem;
-    font-weight: 700;
-    line-height: 1.2;
-    margin-top: 8px;
-  }
-  .trend-meta {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-top: 8px;
-    font-size: 0.92rem;
-    color: var(--muted);
-  }
-  .dist-pill {
-    padding: 4px 10px;
-    border-radius: 6px;
-    font-size: 0.85rem;
-    font-weight: 700;
-    color: #fff;
-  }
-  .env-stack {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    min-height: 0;
-  }
-  #env-cards {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    flex: 4;
-    min-height: 0;
-  }
-  .env-card, .weather-card {
-    flex: 1;
-    min-height: 0;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 12px 18px;
-    border-left: 6px solid var(--blue);
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 10px;
-  }
-  .env-card.warn { border-left-color: var(--magenta); }
-  .env-val { font-size: 1.9rem; font-weight: 700; }
-  .env-unit { font-size: 0.95rem; color: var(--muted); margin-left: 4px; }
-  .env-badge {
-    font-size: 0.7rem;
-    font-weight: 700;
-    padding: 2px 7px;
-    border-radius: 5px;
-    color: #fff;
-    margin-left: 6px;
-    vertical-align: middle;
-  }
-  .env-left { display: flex; flex-direction: column; gap: 3px; }
-  .env-sub { font-size: 0.76rem; color: var(--muted); }
-  .env-stale-banner {
-    background: #FFFBEB;
-    color: #B45309;
-    border: 1px solid #FCD34D;
-    border-radius: 8px;
-    padding: 4px 9px;
-    font-size: 0.78rem;
-    font-weight: 700;
-  }
-  .env-cards-stale {
-    opacity: 0.55;
-    filter: grayscale(0.3);
-  }
-  .weather-left {
-    display: flex;
-    align-items: center;
-    gap: 12px;
   }
   .weather-icon {
-    width: 44px;
-    height: 44px;
+    width: 62px;
+    height: 62px;
     flex-shrink: 0;
   }
-  .weather-loc {
-    font-size: 0.78rem;
+  .weather-temp {
+    font-size: clamp(1.9rem, 2.5vw, 2.5rem);
     font-weight: 700;
+    line-height: 1.05;
+  }
+  .weather-details {
+    font-size: 0.84rem;
     color: var(--muted);
-    letter-spacing: 0.04em;
+    margin-top: 4px;
   }
-  .weather-cond {
-    font-size: 1rem;
-    font-weight: 700;
-    color: var(--text);
-  }
-  .weather-right {
-    text-align: right;
-  }
-  footer {
-    background: var(--footer-bg);
-    border-top: 1px solid var(--border);
-    padding: 10px 28px;
-    display: flex;
-    justify-content: space-between;
-    font-size: 0.9rem;
+  .weather-compare {
+    font-size: 0.82rem;
     color: var(--muted);
-  }
-  @media (max-width: 900px) {
-    main { grid-template-columns: 1fr; overflow-y: auto; }
-    .grid-stocks { grid-template-columns: 1fr; grid-template-rows: auto; }
+    border-top: 1px solid var(--card-border);
+    padding-top: 8px;
   }
 </style>
 </head>
 <body>
-  <header>
-    <div>TICKER BOARD</div>
-    <div class="header-right">
-      <button id="theme-toggle" class="theme-btn" onclick="toggleTheme()">LIGHT</button>
-      <div class="status"><span id="dot" class="dot"></span><span id="mkt">CLOSED</span></div>
-    </div>
-  </header>
-  <main>
-    <section class="col-wrap">
-      <div class="section-title">
+  <div class="board">
+    <!-- Left Panel: Markets -->
+    <section class="panel">
+      <div class="panel-hdr">
         <span>MARKETS</span>
+        <div class="hdr-right">
+          <button id="theme-toggle" class="theme-btn" onclick="toggleTheme()">LIGHT</button>
+          <span id="clock" class="clock">--:--:-- IST</span>
+        </div>
       </div>
-      <div id="stocks" class="grid-stocks"></div>
+      <div id="stocks" class="stocks-grid"></div>
     </section>
 
-    <section class="col-wrap">
-      <div class="section-title">
+    <!-- Right Panel: Nicla Sense Env + Weather -->
+    <section class="panel">
+      <div class="panel-hdr">
         <span>NICLA SENSE ENV</span>
         <span id="env-status"></span>
       </div>
-      <div class="env-stack">
-        <div id="env-cards"></div>
-        <div id="weather-card" class="weather-card"></div>
-      </div>
+      <div id="env-grid" class="env-grid"></div>
+      <div id="weather-card" class="weather-card"></div>
     </section>
-  </main>
-  <footer>
-    <span id="ts-quotes">X8 Quotes: --</span>
-    <span id="ts-env">Nicla Env: --</span>
-  </footer>
+  </div>
+
 <script>
+let lastIndoorTemp = null;
+let lastWeather = null;
+
 function applyTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
   localStorage.setItem('kiosk_theme', theme);
@@ -776,7 +943,7 @@ function toggleTheme() {
   applyTheme(current === 'dark' ? 'light' : 'dark');
   loadQuotes();
   loadEnv();
-  loadWeather();
+  renderWeather();
 }
 
 (function initTheme() {
@@ -784,6 +951,32 @@ function toggleTheme() {
   const saved = params.get('theme') || localStorage.getItem('kiosk_theme') || 'dark';
   applyTheme(saved === 'light' ? 'light' : 'dark');
 })();
+
+function updateClock() {
+  const s = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour12: false });
+  document.getElementById('clock').textContent = s + ' IST';
+}
+
+function sparkSvg(points, prevClose, color) {
+  if (!points || points.length < 2) return '';
+  const w = 140, h = 64, pad = 6;
+  const all = prevClose > 0 ? points.concat([prevClose]) : points;
+  let min = Math.min(...all), max = Math.max(...all);
+  if (max - min < 1e-6) { max += 1; min -= 1; }
+  const sx = i => pad + (i / (points.length - 1)) * (w - pad * 2);
+  const sy = v => h - pad - ((v - min) / (max - min)) * (h - pad * 2);
+  const d = points.map((v, i) => `${i === 0 ? 'M' : 'L'}${sx(i).toFixed(1)},${sy(v).toFixed(1)}`).join(' ');
+  const lastX = sx(points.length - 1).toFixed(1);
+  const lastY = sy(points[points.length - 1]).toFixed(1);
+  const baseLine = prevClose > 0
+    ? `<line x1="${pad}" y1="${sy(prevClose).toFixed(1)}" x2="${w - pad}" y2="${sy(prevClose).toFixed(1)}" stroke="${color}" stroke-opacity="0.35" stroke-dasharray="3 3" stroke-width="1.2"/>`
+    : '';
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="100%" preserveAspectRatio="none">
+    ${baseLine}
+    <path d="${d}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="${lastX}" cy="${lastY}" r="3.5" fill="${color}"/>
+  </svg>`;
+}
 
 function weatherSvg(icon, isDay) {
   if (icon === 'sun') {
@@ -818,12 +1011,12 @@ function weatherSvg(icon, isDay) {
   }
   if (icon === 'cloud') {
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-      <path d="M18 44h28a10 10 0 0 0 1-20 14 14 0 0 0-27-3A11 11 0 0 0 18 44z" fill="#94A3B8"/>
+      <path d="M18 44h28a10 10 0 0 0 1-20 14 14 0 0 0-27-3A11 11 0 0 0 18 44z" fill="#CBD5E1"/>
     </svg>`;
   }
   return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
     <circle cx="24" cy="24" r="10" fill="${isDay ? '#FBBF24' : '#93C5FD'}"/>
-    <path d="M22 44h24a9 9 0 0 0 1-18 12 12 0 0 0-23-2A9 9 0 0 0 22 44z" fill="#94A3B8"/>
+    <path d="M22 44h24a9 9 0 0 0 1-18 12 12 0 0 0-23-2A9 9 0 0 0 22 44z" fill="#CBD5E1"/>
   </svg>`;
 }
 
@@ -831,35 +1024,54 @@ async function loadQuotes() {
   try {
     const r = await fetch('/api/quotes');
     const d = await r.json();
-    document.getElementById('mkt').textContent = d.market_open ? 'LIVE' : 'CLOSED';
-    document.getElementById('dot').className = 'dot' + (d.market_open ? ' live' : '');
-    document.getElementById('ts-quotes').textContent = 'X8 Quotes: ' + (d.last_updated || '--');
+    const posCol = getComputedStyle(document.documentElement).getPropertyValue('--pos').trim();
+    const negCol = getComputedStyle(document.documentElement).getPropertyValue('--neg').trim();
 
     const stockCards = d.quotes.slice(0, 5).map((q) => {
-      const neg = q.pct_change < 0;
-      const cls = neg ? 'neg' : '';
-      const sign = q.change >= 0 ? '+' : '';
-      return `<div class="card ${cls}">
-        <div class="card-top">
-          <span class="label">${q.label}</span>
-          <span class="pill ${cls}">${q.valid ? (q.pct_change >= 0 ? '+' : '') + q.pct_change.toFixed(2) + '%' : 'N/A'}</span>
+      const isPos = q.pct_change >= 0;
+      const color = isPos ? posCol : negCol;
+      const sign = isPos ? '+' : '';
+      const span = Math.max(0.01, (q.day_high || q.price) - (q.day_low || q.price));
+      const pct = Math.max(0, Math.min(100, ((q.price - (q.day_low || q.price)) / span) * 100));
+      return `<div class="stock-card">
+        <div class="stock-top">
+          <div class="stock-meta">
+            <span class="stock-lbl">${q.label}</span>
+            <span class="stock-price">${q.valid ? q.price.toFixed(2) : '--.--'}</span>
+            <span class="stock-chg" style="color:${color};">${q.valid ? `${sign}${q.pct_change.toFixed(2)}% (${sign}${q.change.toFixed(2)} pts)` : 'No data'}</span>
+          </div>
+          <div class="spark-wrap">${sparkSvg(q.spark, q.prev_close, color)}</div>
         </div>
-        <div class="price">${q.valid ? q.price.toFixed(2) : '--.--'}</div>
-        <div class="chg ${cls}">${q.valid ? sign + q.change.toFixed(2) + ' pts' : 'No data'}</div>
+        <div class="range-row">
+          <span>L ${q.valid ? q.day_low.toFixed(0) : '--'}</span>
+          <div class="range-track">
+            <div class="range-fill" style="width:${pct.toFixed(1)}%;background:${color};"></div>
+            <div class="range-dot" style="left:${pct.toFixed(1)}%;background:${color};"></div>
+          </div>
+          <span>H ${q.valid ? q.day_high.toFixed(0) : '--'}</span>
+        </div>
       </div>`;
     }).join('');
 
-    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    const t = d.trend || {status: 'Confirmed Uptrend', color: '#00A854', bg: '#ECFDF3', dist_days: 0, note: '', hint: ''};
-    const tBg = isDark ? 'var(--card)' : t.bg;
-    const trendCard = `<div class="card trend-card" style="border-left-color:${t.color};background:${tBg};">
-      <div class="card-top">
-        <span class="label">MARKET TREND</span>
-        <span class="dist-pill" style="background:${t.color};">${t.dist_days} DIST</span>
+    const t = d.trend || {status: 'Confirmed Uptrend', color: '#22C55E', dist_days: 0, note: '', hint: '', idx: 3};
+    const labels = ['Correction', 'Rally', 'Under Pressure', 'UPTREND'];
+    const segs = labels.map((lbl, i) => {
+      const active = i === t.idx;
+      return `<div class="trend-seg ${active ? 'active' : ''}">
+        <div class="trend-bar" style="${active ? `background:${t.color};` : ''}"></div>
+        <span>${lbl}</span>
+      </div>`;
+    }).join('');
+
+    const trendCard = `<div class="trend-card" style="border-color:${t.color};">
+      <div>
+        <div class="trend-title">MARKET TREND</div>
+        <div class="trend-main" style="color:${t.color};">${t.status}</div>
+        <div class="trend-dist">${t.dist_days} DISTRIBUTION DAY${t.dist_days === 1 ? '' : 'S'}</div>
       </div>
-      <div class="trend-status" style="color:${t.color};">${t.status}</div>
-      <div class="trend-meta">
-        <span>${t.note || t.hint || ''}</span>
+      <div>
+        <div class="trend-segs">${segs}</div>
+        <div class="trend-note">${t.note || t.hint || ''}</div>
       </div>
     </div>`;
 
@@ -867,10 +1079,12 @@ async function loadQuotes() {
   } catch (e) {}
 }
 
+function clampPct(val, min, max) {
+  return Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100));
+}
+
 function envStyle(val, rules) {
-  for (const r of rules) {
-    if (val <= r.max) return r;
-  }
+  for (const r of rules) if (val <= r.max) return r;
   return rules[rules.length - 1];
 }
 
@@ -878,102 +1092,142 @@ async function loadEnv() {
   try {
     const r = await fetch('/api/env');
     const e = await r.json();
-    document.getElementById('ts-env').textContent = 'Nicla Env: ' + (e.last_updated || '--');
-
     const statusEl = document.getElementById('env-status');
-    const cardsEl = document.getElementById('env-cards');
+    const gridEl = document.getElementById('env-grid');
 
     if (!e.valid) {
-      statusEl.innerHTML = `<span class="env-stale-banner">WAITING FOR MQTT</span>`;
+      statusEl.innerHTML = `<span class="stale-pill">WAITING FOR MQTT</span>`;
       return;
     }
+
+    lastIndoorTemp = e.temp;
+    renderWeather();
 
     if (e.stale) {
       const ageTxt = e.age_sec >= 60 ? `${Math.floor(e.age_sec / 60)}m ago` : `${e.age_sec}s ago`;
-      statusEl.innerHTML = `<span class="env-stale-banner">STALE · ${ageTxt}</span>`;
-      cardsEl.className = 'env-cards-stale';
+      statusEl.innerHTML = `<span class="stale-pill">STALE · ${ageTxt}</span>`;
+      gridEl.className = 'env-grid env-stale';
     } else {
-      statusEl.innerHTML = `<span style="color:#00A854;font-weight:700;font-size:0.8rem;">● LIVE</span>`;
-      cardsEl.className = '';
+      statusEl.innerHTML = `<span class="live-pill"><span class="live-dot"></span>LIVE</span>`;
+      gridEl.className = 'env-grid';
     }
 
     const t = envStyle(e.temp, [
-      { max: 20,   label: 'COOL',    color: '#1951FF', bg: '#EEF2FF' },
-      { max: 28,   label: 'COMFORT', color: '#00A854', bg: '#ECFDF3' },
-      { max: 33,   label: 'WARM',    color: '#D97706', bg: '#FFFBEB' },
-      { max: 999,  label: 'HOT',     color: '#E6007B', bg: '#FDF2F8' },
+      { max: 20, label: 'COOL', color: '#3B82F6' },
+      { max: 28, label: 'COMFORT', color: '#22C55E' },
+      { max: 33, label: 'WARM', color: '#F59E0B' },
+      { max: 999, label: 'HOT', color: '#F43F5E' },
     ]);
-
     const h = envStyle(e.humidity, [
-      { max: 39.9, label: 'DRY',   color: '#1951FF', bg: '#EEF2FF' },
-      { max: 60,   label: 'IDEAL', color: '#00A854', bg: '#ECFDF3' },
-      { max: 70,   label: 'HUMID', color: '#D97706', bg: '#FFFBEB' },
-      { max: 999,  label: 'HIGH',  color: '#E6007B', bg: '#FDF2F8' },
+      { max: 39.9, label: 'DRY', color: '#3B82F6' },
+      { max: 60, label: 'IDEAL', color: '#22C55E' },
+      { max: 70, label: 'HUMID', color: '#F59E0B' },
+      { max: 999, label: 'HIGH', color: '#F43F5E' },
     ]);
-
     const q = envStyle(e.iaq, [
-      { max: 50,   label: 'GOOD', color: '#00A854', bg: '#ECFDF3' },
-      { max: 100,  label: 'MOD',  color: '#1951FF', bg: '#EEF2FF' },
-      { max: 150,  label: 'FAIR', color: '#D97706', bg: '#FFFBEB' },
-      { max: 9999, label: 'POOR', color: '#E6007B', bg: '#FDF2F8' },
+      { max: 50, label: 'GOOD', color: '#22C55E' },
+      { max: 100, label: 'MOD', color: '#3B82F6' },
+      { max: 150, label: 'FAIR', color: '#F59E0B' },
+      { max: 9999, label: 'POOR', color: '#F43F5E' },
     ]);
-
     const c = envStyle(e.eco2, [
-      { max: 800,   label: 'FRESH',     color: '#00A854', bg: '#ECFDF3' },
-      { max: 1000,  label: 'OK',        color: '#1951FF', bg: '#EEF2FF' },
-      { max: 1500,  label: 'STUFFY',    color: '#D97706', bg: '#FFFBEB' },
-      { max: 99999, label: 'VENTILATE', color: '#E6007B', bg: '#FDF2F8' },
+      { max: 800, label: 'FRESH', color: '#22C55E' },
+      { max: 1000, label: 'OK', color: '#3B82F6' },
+      { max: 1500, label: 'STUFFY', color: '#F59E0B' },
+      { max: 99999, label: 'VENTILATE', color: '#F43F5E' },
     ]);
 
-    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    const card = (name, val, unit, st, sub = '') => `
-      <div class="env-card" style="border-left-color:${st.color};background:${isDark ? 'var(--card)' : st.bg};">
-        <div class="env-left">
-          <div>
-            <span class="label">${name}</span>
-            <span class="env-badge" style="background:${st.color};">${st.label}</span>
-          </div>
-          ${sub ? `<span class="env-sub">${sub}</span>` : ''}
-        </div>
-        <div>
-          <span class="env-val" style="color:${st.color};">${val}</span>
-          <span class="env-unit">${unit}</span>
-        </div>
-      </div>`;
+    const tDelta = e.temp_delta !== null
+      ? `<span style="color:${e.temp_delta >= 0 ? '#F43F5E' : '#22C55E'};">${e.temp_delta >= 0 ? '▲ +' : '▼ '}${e.temp_delta.toFixed(1)}°</span> ${e.ref_label}`
+      : 'Indoor sensor';
+    const hDelta = e.hum_delta !== null
+      ? `<span style="color:${e.hum_delta >= 0 ? '#F59E0B' : '#22C55E'};">${e.hum_delta >= 0 ? '▲ +' : '▼ '}${e.hum_delta.toFixed(1)}%</span> ${e.ref_label}`
+      : 'Relative humidity';
 
-    cardsEl.innerHTML =
-      card('TEMPERATURE', e.temp.toFixed(1), '°C', t) +
-      card('HUMIDITY', e.humidity.toFixed(1), '%', h) +
-      card('IAQ', e.iaq, 'idx', q, e.tvoc ? `TVOC: ${e.tvoc} ppb` : '') +
-      card('eCO2', e.eco2, 'ppm', c);
-  } catch (err) {}
-}
+    const tempBar = `background: linear-gradient(90deg, #3B82F6, #22C55E, #F59E0B, #F43F5E);`;
 
-async function loadWeather() {
-  try {
-    const r = await fetch('/api/weather');
-    const w = await r.json();
-    const el = document.getElementById('weather-card');
-    if (!w.valid) {
-      el.innerHTML = `<div class="weather-loc">${w.location} WEATHER · LOADING...</div>`;
-      return;
-    }
-    el.innerHTML = `
-      <div class="weather-left">
-        ${weatherSvg(w.icon, w.is_day)}
-        <div>
-          <div class="weather-loc">${w.location} · ${w.last_updated}</div>
-          <div class="weather-cond">${w.condition}</div>
-          <div class="env-sub">RH ${w.humidity}% · Wind ${w.wind_kmh} km/h</div>
+    gridEl.innerHTML = `
+      <div class="env-card">
+        <div class="env-top">
+          <span class="env-name">TEMPERATURE</span>
+          <span class="env-badge" style="color:${t.color};border-color:${t.color};background:${t.color}22;">${t.label}</span>
         </div>
+        <div class="env-value-row"><span class="env-val">${e.temp.toFixed(1)}</span><span class="env-unit">°C</span></div>
+        <div class="gauge-track" style="${tempBar}"><div class="gauge-marker" style="left:${clampPct(e.temp, 16, 40)}%;"></div></div>
+        <div class="env-foot">${tDelta}</div>
       </div>
-      <div class="weather-right">
-        <span class="env-val">${w.temp.toFixed(1)}</span><span class="env-unit">°C</span>
+
+      <div class="env-card">
+        <div class="env-top">
+          <span class="env-name">HUMIDITY</span>
+          <span class="env-badge" style="color:${h.color};border-color:${h.color};background:${h.color}22;">${h.label}</span>
+        </div>
+        <div class="env-value-row"><span class="env-val">${e.humidity.toFixed(1)}</span><span class="env-unit">%</span></div>
+        <div class="gauge-track"><div class="gauge-fill" style="width:${clampPct(e.humidity, 0, 100)}%;background:${h.color};"></div></div>
+        <div class="env-foot">${hDelta}</div>
+      </div>
+
+      <div class="env-card">
+        <div class="env-top">
+          <span class="env-name">IAQ</span>
+          <span class="env-badge" style="color:${q.color};border-color:${q.color};background:${q.color}22;">${q.label}</span>
+        </div>
+        <div class="env-value-row"><span class="env-val">${e.iaq}</span><span class="env-unit">idx</span></div>
+        <div class="gauge-track"><div class="gauge-fill" style="width:${Math.max(8, clampPct(e.iaq, 0, 200))}%;background:${q.color};"></div></div>
+        <div class="env-foot">TVOC: ${e.tvoc} ppb · ${q.label === 'GOOD' ? 'Fresh air' : q.label}</div>
+      </div>
+
+      <div class="env-card">
+        <div class="env-top">
+          <span class="env-name">eCO2</span>
+          <span class="env-badge" style="color:${c.color};border-color:${c.color};background:${c.color}22;">${c.label}</span>
+        </div>
+        <div class="env-value-row"><span class="env-val">${e.eco2}</span><span class="env-unit">ppm</span></div>
+        <div class="gauge-track"><div class="gauge-fill" style="width:${clampPct(e.eco2, 400, 2000)}%;background:${c.color};"></div></div>
+        <div class="env-foot">Ventilation: ${c.label === 'FRESH' ? 'Good' : c.label}</div>
       </div>
     `;
   } catch (err) {}
 }
 
+function renderWeather() {
+  const w = lastWeather;
+  const el = document.getElementById('weather-card');
+  if (!w || !w.valid) {
+    el.innerHTML = `<div class="weather-hdr"><span>CHENDAMANGALAM WEATHER</span><span>LOADING...</span></div>`;
+    return;
+  }
+  let cmp = 'Live outdoor feed via Open-Meteo';
+  if (lastIndoorTemp !== null) {
+    const diff = w.temp - lastIndoorTemp;
+    const word = diff <= 0 ? 'cooler' : 'warmer';
+    cmp = `Outdoor vs Indoor: ${diff >= 0 ? '+' : ''}${diff.toFixed(1)} °C ${word}`;
+  }
+  el.innerHTML = `
+    <div class="weather-hdr">
+      <span>${w.location} WEATHER</span>
+      <span>${w.last_updated}</span>
+    </div>
+    <div class="weather-body">
+      ${weatherSvg(w.icon, w.is_day)}
+      <div>
+        <div class="weather-temp">${w.temp.toFixed(1)} °C</div>
+        <div class="weather-details">${w.condition} · Wind ${w.wind_kmh} km/h · Humidity ${w.humidity}%</div>
+      </div>
+    </div>
+    <div class="weather-compare">${cmp}</div>
+  `;
+}
+
+async function loadWeather() {
+  try {
+    const r = await fetch('/api/weather');
+    lastWeather = await r.json();
+    renderWeather();
+  } catch (err) {}
+}
+
+updateClock(); setInterval(updateClock, 1000);
 loadQuotes(); loadEnv(); loadWeather();
 setInterval(loadQuotes, 15000);
 setInterval(loadEnv, 5000);
