@@ -219,11 +219,12 @@ def save_trend(trend: MarketTrendIn) -> dict:
 
 
 def compute_env_deltas() -> dict:
-    if not env_history:
+    history_snap = list(env_history)
+    if not history_snap:
         return {"temp_delta": None, "hum_delta": None, "ref_label": ""}
     now_ts = time.time()
     target_ts = now_ts - 3600
-    ref = min(env_history, key=lambda x: abs(x[0] - target_ts))
+    ref = min(history_snap, key=lambda x: abs(x[0] - target_ts))
     age_min = max(1, int((now_ts - ref[0]) / 60))
     if age_min < 2:
         return {"temp_delta": None, "hum_delta": None, "ref_label": ""}
@@ -407,14 +408,19 @@ def _on_mqtt_message(client, userdata, msg):
 
 
 def start_mqtt_loop() -> None:
-    client = mqtt.Client()
+    if hasattr(mqtt, "CallbackAPIVersion"):
+        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION1)
+    else:
+        client = mqtt.Client()
     client.on_connect = _on_mqtt_connect
     client.on_message = _on_mqtt_message
-    try:
-        client.connect(MQTT_BROKER, MQTT_PORT, keepalive=60)
-        client.loop_forever()
-    except Exception as exc:
-        logging.error(f"MQTT connection error ({MQTT_BROKER}:{MQTT_PORT}): {exc}")
+    while True:
+        try:
+            client.connect(MQTT_BROKER, MQTT_PORT, keepalive=60)
+            client.loop_forever()
+        except Exception as exc:
+            logging.error(f"MQTT connection error ({MQTT_BROKER}:{MQTT_PORT}): {exc}")
+            time.sleep(5)
 
 
 # ===================== FastAPI Lifespan & API Routes =====================
@@ -988,6 +994,25 @@ def kiosk_view():
     border-radius: 12px;
     padding: 8px 12px;
   }
+
+  /* Subtle M3 Weather Animations */
+  @keyframes w-float {
+    0%, 100% { transform: translateX(0); }
+    50% { transform: translateX(3px); }
+  }
+  @keyframes w-rain {
+    0% { transform: translateY(-2px); opacity: 0.25; }
+    50% { opacity: 1; }
+    100% { transform: translateY(3px); opacity: 0.25; }
+  }
+  @keyframes w-pulse {
+    0%, 100% { transform: scale(1); opacity: 0.22; }
+    50% { transform: scale(1.1); opacity: 0.36; }
+  }
+  .w-cloud { animation: w-float 4.5s ease-in-out infinite; }
+  .w-drop { animation: w-rain 1.4s ease-in-out infinite; }
+  .w-drop-2 { animation: w-rain 1.4s ease-in-out 0.45s infinite; }
+  .w-halo { transform-origin: 32px 32px; animation: w-pulse 4s ease-in-out infinite; }
 </style>
 </head>
 <body>
@@ -1026,6 +1051,12 @@ def kiosk_view():
 <script>
 let lastIndoorTemp = null;
 let lastWeather = null;
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
 
 function applyTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
@@ -1117,38 +1148,47 @@ function weatherSvg(icon, isDay) {
   if (icon === 'sun') {
     if (!isDay) {
       return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
+        <circle class="w-halo" cx="32" cy="32" r="22" fill="#8AB4F8"/>
         <path d="M40 14a18 18 0 1 0 10 34 15 15 0 1 1-10-34z" fill="#FDD663"/>
       </svg>`;
     }
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-      <circle cx="32" cy="32" r="15" fill="#FDD663"/>
-      <circle cx="32" cy="32" r="21" fill="#FDD663" opacity="0.2"/>
+      <circle class="w-halo" cx="32" cy="32" r="22" fill="#FDD663"/>
+      <circle cx="32" cy="32" r="14" fill="#FDD663"/>
     </svg>`;
   }
   if (icon === 'rain') {
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-      <circle cx="24" cy="24" r="11" fill="${isDay ? '#FDD663' : '#8AB4F8'}" opacity="0.25"/>
-      <path d="M18 39h28a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 18 39z" fill="#E8EAED"/>
+      <circle cx="42" cy="20" r="9" fill="${isDay ? '#FDD663' : '#8AB4F8'}" opacity="0.28"/>
+      <path class="w-cloud" d="M18 39h28a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 18 39z" fill="#E8EAED"/>
       <g stroke="#8AB4F8" stroke-width="3.2" stroke-linecap="round">
-        <line x1="23" y1="45" x2="20" y2="52"/><line x1="33" y1="45" x2="30" y2="52"/><line x1="43" y1="45" x2="40" y2="52"/>
+        <line class="w-drop" x1="23" y1="45" x2="20" y2="52"/>
+        <line class="w-drop-2" x1="33" y1="45" x2="30" y2="52"/>
+        <line class="w-drop" x1="43" y1="45" x2="40" y2="52"/>
       </g>
     </svg>`;
   }
   if (icon === 'storm') {
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-      <path d="M18 37h28a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 18 37z" fill="#CBD5E1"/>
+      <path class="w-cloud" d="M18 37h28a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 18 37z" fill="#CBD5E1"/>
       <polygon points="34,37 24,49 31,49 28,59 40,44 33,44" fill="#FDD663"/>
     </svg>`;
   }
   if (icon === 'cloud') {
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-      <path d="M18 44h28a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 18 44z" fill="#CBD5E1"/>
+      <path class="w-cloud" d="M18 44h28a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 18 44z" fill="#CBD5E1"/>
     </svg>`;
   }
   return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
     <circle cx="42" cy="22" r="10" fill="${isDay ? '#FDD663' : '#8AB4F8'}"/>
-    <path d="M16 44h28a9 9 0 0 0 1-18 12 12 0 0 0-23-2A9 9 0 0 0 16 44z" fill="#E8EAED"/>
+    <path class="w-cloud" d="M16 44h28a9 9 0 0 0 1-18 12 12 0 0 0-23-2A9 9 0 0 0 16 44z" fill="#E8EAED"/>
   </svg>`;
+}
+
+function weatherTint(icon, isDay) {
+  if (icon === 'rain' || icon === 'storm') return 'rgba(138, 180, 248, 0.14)';
+  if (icon === 'sun') return isDay ? 'rgba(253, 214, 99, 0.14)' : 'rgba(129, 140, 248, 0.16)';
+  return 'rgba(148, 163, 184, 0.10)';
 }
 
 async function loadQuotes() {
@@ -1163,12 +1203,13 @@ async function loadQuotes() {
       const isPos = q.pct_change >= 0;
       const color = isPos ? posCol : negCol;
       const sign = isPos ? '+' : '';
-      const span = Math.max(0.01, (q.day_high || q.price) - (q.day_low || q.price));
-      const pct = Math.max(0, Math.min(100, ((q.price - (q.day_low || q.price)) / span) * 100));
+      const low = q.day_low || q.price;
+      const high = q.day_high || q.price;
+      const pct = high > low ? Math.max(0, Math.min(100, ((q.price - low) / (high - low)) * 100)) : 50;
       return `<div class="stock-card">
         <div class="stock-top">
           <div>
-            <div class="stock-lbl">${q.label}</div>
+            <div class="stock-lbl">${esc(q.label)}</div>
             <div class="stock-price">${q.valid ? q.price.toFixed(2) : '--.--'}</div>
           </div>
           <div class="stock-chg" style="color:${color};">${q.valid ? `${sign}${q.pct_change.toFixed(2)}% (${sign}${q.change.toFixed(2)} pts)` : 'No data'}</div>
@@ -1197,7 +1238,7 @@ async function loadQuotes() {
       <div class="trend-top">
         <div>
           <div class="trend-title">MARKET TREND</div>
-          <div class="trend-main" style="color:${tCol};">${t.status}</div>
+          <div class="trend-main" style="color:${tCol};">${esc(t.status)}</div>
           <div class="dist-label">${t.dist_days} DISTRIBUTION DAY${t.dist_days === 1 ? '' : 'S'}</div>
           <div class="dist-pips">${distPipsHtml(t.dist_days)}</div>
         </div>
@@ -1205,7 +1246,7 @@ async function loadQuotes() {
       </div>
       <div>
         <div class="trend-pills">${pills}</div>
-        <div class="trend-note">${t.note || t.hint || ''}</div>
+        <div class="trend-note">${esc(t.note || t.hint || '')}</div>
       </div>
     </div>`;
 
@@ -1272,10 +1313,10 @@ async function loadEnv() {
     ]);
 
     const tDelta = e.temp_delta !== null
-      ? `<span style="color:${e.temp_delta >= 0 ? '#F28B82' : '#81C995'};">${e.temp_delta >= 0 ? '▲ +' : '▼ '}${e.temp_delta.toFixed(1)}°</span> ${e.ref_label}`
+      ? `<span style="color:${e.temp_delta >= 0 ? '#F28B82' : '#81C995'};">${e.temp_delta >= 0 ? '▲ +' : '▼ '}${e.temp_delta.toFixed(1)}°</span> ${esc(e.ref_label)}`
       : 'Indoor sensor';
     const hDelta = e.hum_delta !== null
-      ? `<span style="color:${e.hum_delta >= 0 ? '#FDD663' : '#81C995'};">${e.hum_delta >= 0 ? '▲ +' : '▼ '}${e.hum_delta.toFixed(1)}%</span> ${e.ref_label}`
+      ? `<span style="color:${e.hum_delta >= 0 ? '#FDD663' : '#81C995'};">${e.hum_delta >= 0 ? '▲ +' : '▼ '}${e.hum_delta.toFixed(1)}%</span> ${esc(e.ref_label)}`
       : 'Relative humidity';
 
     areaEl.innerHTML = `
@@ -1337,32 +1378,41 @@ function renderWeather() {
     el.innerHTML = `<div class="weather-hdr"><span>CHENDAMANGALAM WEATHER</span><span>LOADING...</span></div>`;
     return;
   }
+
+  const tint = weatherTint(w.icon, w.is_day);
+  el.style.background = `linear-gradient(135deg, ${tint} 0%, var(--card) 70%)`;
+
   let cmp = 'Live outdoor feed via Open-Meteo';
   if (lastIndoorTemp !== null) {
     const diff = w.temp - lastIndoorTemp;
     const word = diff <= 0 ? 'cooler' : 'warmer';
     cmp = `Outdoor is ${diff >= 0 ? '+' : ''}${diff.toFixed(1)}°C ${word} than indoor (${lastIndoorTemp.toFixed(1)}°C)`;
   }
+
+  const windIco = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2m15.73-8.27A2.5 2.5 0 1 1 19.5 12H2"/></svg>`;
+  const humIco  = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>`;
+  const rainIco = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242M16 14v6M8 14v6M12 16v6"/></svg>`;
+
   el.innerHTML = `
     <div class="weather-hdr">
-      <span>${w.location} WEATHER</span>
-      <span>${w.last_updated}</span>
+      <span>${esc(w.location)} WEATHER</span>
+      <span>${esc(w.last_updated)}</span>
     </div>
     <div class="weather-main">
       ${weatherSvg(w.icon, w.is_day)}
       <div>
         <div class="weather-temp">${w.temp.toFixed(1)} °C</div>
-        <div class="weather-cond">${w.condition}</div>
+        <div class="weather-cond">${esc(w.condition)}</div>
       </div>
     </div>
     <div class="weather-chips">
-      <span class="w-chip">💨 ${w.wind_kmh} km/h · ${w.wind_dir}</span>
-      <span class="w-chip">💧 ${w.humidity}% RH</span>
-      <span class="w-chip">🌧 ${w.precip_mm} mm</span>
+      <span class="w-chip">${windIco} ${w.wind_kmh} km/h · ${esc(w.wind_dir)}</span>
+      <span class="w-chip">${humIco} ${w.humidity}% RH</span>
+      <span class="w-chip">${rainIco} ${w.precip_mm} mm</span>
     </div>
     <div class="weather-cmp">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 17 13.5 8.5 8.5 13.5 2 7"/><polyline points="16 17 22 17 22 11"/></svg>
-      <span>${cmp}</span>
+      <span>${esc(cmp)}</span>
     </div>
   `;
 }
@@ -1561,6 +1611,12 @@ def admin_view():
 <script>
 let currentTickers = [];
 
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
 async function loadConfig() {
   const r = await fetch('/api/admin/config');
   const d = await r.json();
@@ -1570,13 +1626,13 @@ async function loadConfig() {
   document.getElementById('ticker-rows').innerHTML = currentTickers.slice(0, 5).map((t, i) => `
     <div class="ticker-row">
       <div class="slot-num">#${i + 1}</div>
-      <input id="sym-${i}" type="text" value="${t.symbol}" placeholder="e.g. SEDEMAC.NS">
-      <input id="lbl-${i}" type="text" value="${t.label}" placeholder="Label">
+      <input id="sym-${i}" type="text" value="${esc(t.symbol)}" placeholder="e.g. SEDEMAC.NS">
+      <input id="lbl-${i}" type="text" value="${esc(t.label)}" placeholder="Label">
     </div>
   `).join('');
 
   const sel = document.getElementById('trend-status');
-  sel.innerHTML = d.statuses.map(s => `<option value="${s}" ${s === d.trend.status ? 'selected' : ''}>${s}</option>`).join('');
+  sel.innerHTML = d.statuses.map(s => `<option value="${esc(s)}" ${s === d.trend.status ? 'selected' : ''}>${esc(s)}</option>`).join('');
   document.getElementById('trend-dist').value = d.trend.dist_days ?? 0;
   document.getElementById('trend-note').value = d.trend.note || '';
 
