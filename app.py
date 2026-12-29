@@ -553,17 +553,36 @@ def kiosk_view():
   .dot.live { background: #22C55E; }
   main {
     flex: 1;
-    padding: 24px 28px;
+    padding: 20px 28px;
     display: grid;
     grid-template-columns: 2fr 1fr;
     gap: 24px;
     overflow: hidden;
+    align-items: stretch;
+  }
+  .col-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+  }
+  .section-title {
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: var(--muted);
+    letter-spacing: 0.05em;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    height: 28px;
   }
   .grid-stocks {
+    flex: 1;
     display: grid;
     grid-template-columns: repeat(2, 1fr);
-    gap: 18px;
-    align-content: start;
+    grid-template-rows: repeat(3, 1fr);
+    gap: 16px;
+    min-height: 0;
   }
   .card {
     background: var(--card);
@@ -574,7 +593,7 @@ def kiosk_view():
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    min-height: 138px;
+    min-height: 0;
   }
   .card.neg { border-left-color: var(--magenta); }
   .card-top {
@@ -592,7 +611,7 @@ def kiosk_view():
     background: var(--blue);
   }
   .pill.neg { background: var(--magenta); }
-  .price { font-size: 2.5rem; font-weight: 700; margin-top: 10px; }
+  .price { font-size: 2.5rem; font-weight: 700; margin-top: 8px; }
   .chg { font-size: 1.05rem; font-weight: 600; color: var(--blue); margin-top: 4px; }
   .chg.neg { color: var(--magenta); }
   .trend-card {
@@ -600,7 +619,7 @@ def kiosk_view():
     justify-content: space-between;
   }
   .trend-status {
-    font-size: 1.6rem;
+    font-size: 1.65rem;
     font-weight: 700;
     line-height: 1.2;
     margin-top: 8px;
@@ -609,7 +628,7 @@ def kiosk_view():
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-top: 10px;
+    margin-top: 8px;
     font-size: 0.92rem;
     color: var(--muted);
   }
@@ -620,29 +639,32 @@ def kiosk_view():
     font-weight: 700;
     color: #fff;
   }
-  .env-col {
+  .env-stack {
+    flex: 1;
     display: flex;
     flex-direction: column;
     gap: 12px;
+    min-height: 0;
   }
-  .env-title {
-    font-size: 1rem;
-    font-weight: 700;
-    color: var(--muted);
-    letter-spacing: 0.05em;
+  #env-cards {
     display: flex;
-    justify-content: space-between;
-    align-items: center;
+    flex-direction: column;
+    gap: 12px;
+    flex: 4;
+    min-height: 0;
   }
-  .env-card {
+  .env-card, .weather-card {
+    flex: 1;
+    min-height: 0;
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 14px 18px;
+    padding: 12px 18px;
     border-left: 6px solid var(--blue);
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 10px;
   }
   .env-card.warn { border-left-color: var(--magenta); }
   .env-val { font-size: 1.9rem; font-weight: 700; }
@@ -663,24 +685,13 @@ def kiosk_view():
     color: #B45309;
     border: 1px solid #FCD34D;
     border-radius: 8px;
-    padding: 5px 9px;
+    padding: 4px 9px;
     font-size: 0.78rem;
     font-weight: 700;
   }
   .env-cards-stale {
     opacity: 0.55;
     filter: grayscale(0.3);
-  }
-  .weather-card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 14px 18px;
-    border-left: 6px solid var(--blue);
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 10px;
   }
   .weather-left {
     display: flex;
@@ -717,7 +728,7 @@ def kiosk_view():
   }
   @media (max-width: 900px) {
     main { grid-template-columns: 1fr; overflow-y: auto; }
-    .grid-stocks { grid-template-columns: 1fr; }
+    .grid-stocks { grid-template-columns: 1fr; grid-template-rows: auto; }
   }
 </style>
 </head>
@@ -730,14 +741,22 @@ def kiosk_view():
     </div>
   </header>
   <main>
-    <section id="stocks" class="grid-stocks"></section>
-    <section class="env-col">
-      <div class="env-title">
+    <section class="col-wrap">
+      <div class="section-title">
+        <span>MARKETS</span>
+      </div>
+      <div id="stocks" class="grid-stocks"></div>
+    </section>
+
+    <section class="col-wrap">
+      <div class="section-title">
         <span>NICLA SENSE ENV</span>
         <span id="env-status"></span>
       </div>
-      <div id="env-cards" style="display:flex;flex-direction:column;gap:12px;"></div>
-      <div id="weather-card" class="weather-card"></div>
+      <div class="env-stack">
+        <div id="env-cards"></div>
+        <div id="weather-card" class="weather-card"></div>
+      </div>
     </section>
   </main>
   <footer>
