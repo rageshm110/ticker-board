@@ -33,6 +33,11 @@ MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 MQTT_TOPIC = os.getenv("MQTT_TOPIC", "env/nicla")
 ENV_STALE_SEC = int(os.getenv("ENV_STALE_SEC", "60"))
 
+WEATHER_LAT = float(os.getenv("WEATHER_LAT", "10.1745"))
+WEATHER_LON = float(os.getenv("WEATHER_LON", "76.2248"))
+WEATHER_LABEL = os.getenv("WEATHER_LABEL", "CHENDAMANGALAM")
+WEATHER_INTERVAL_SEC = int(os.getenv("WEATHER_INTERVAL_SEC", "600"))
+
 MAX_TICKERS = 5
 
 DEFAULT_TICKERS: List[Dict[str, str]] = [
@@ -57,6 +62,27 @@ DEFAULT_TREND: dict = {
     "updated_at": "",
 }
 
+WMO_CODES = {
+    0: ("Clear", "sun"),
+    1: ("Mainly Clear", "sun"),
+    2: ("Partly Cloudy", "partly"),
+    3: ("Overcast", "cloud"),
+    45: ("Fog", "cloud"),
+    48: ("Rime Fog", "cloud"),
+    51: ("Light Drizzle", "rain"),
+    53: ("Drizzle", "rain"),
+    55: ("Heavy Drizzle", "rain"),
+    61: ("Light Rain", "rain"),
+    63: ("Rain", "rain"),
+    65: ("Heavy Rain", "rain"),
+    80: ("Rain Showers", "rain"),
+    81: ("Mod. Showers", "rain"),
+    82: ("Heavy Showers", "rain"),
+    95: ("Thunderstorm", "storm"),
+    96: ("Storm + Hail", "storm"),
+    99: ("Severe Storm", "storm"),
+}
+
 # ===================== Global State =====================
 quotes_cache: Dict[str, dict] = {}
 last_updated: str = ""
@@ -71,6 +97,19 @@ env_cache: dict = {
     "valid": False,
 }
 last_env_ts: float = 0.0
+
+weather_cache: dict = {
+    "location": WEATHER_LABEL,
+    "temp": 0.0,
+    "humidity": 0,
+    "wind_kmh": 0.0,
+    "code": 0,
+    "condition": "Loading...",
+    "icon": "partly",
+    "is_day": True,
+    "last_updated": "",
+    "valid": False,
+}
 
 
 # ===================== Pydantic Models =====================
@@ -216,6 +255,42 @@ async def quote_scheduler() -> None:
         await asyncio.sleep(interval)
 
 
+# ===================== Chendamangalam Weather Polling (Open-Meteo) =====================
+async def refresh_weather() -> None:
+    url = (
+        f"https://api.open-meteo.com/v1/forecast"
+        f"?latitude={WEATHER_LAT}&longitude={WEATHER_LON}"
+        f"&current=temperature_2m,relative_humidity_2m,is_day,weather_code,wind_speed_10m"
+        f"&timezone=Asia%2FKolkata"
+    )
+    try:
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(url, timeout=10.0)
+            resp.raise_for_status()
+            cur = resp.json().get("current", {})
+
+        code = int(cur.get("weather_code", 0))
+        condition, icon = WMO_CODES.get(code, ("Partly Cloudy", "partly"))
+        weather_cache["temp"] = round(float(cur.get("temperature_2m", 0.0)), 1)
+        weather_cache["humidity"] = int(round(float(cur.get("relative_humidity_2m", 0))))
+        weather_cache["wind_kmh"] = round(float(cur.get("wind_speed_10m", 0.0)), 1)
+        weather_cache["code"] = code
+        weather_cache["condition"] = condition
+        weather_cache["icon"] = icon
+        weather_cache["is_day"] = bool(cur.get("is_day", 1))
+        weather_cache["last_updated"] = datetime.now(IST).strftime("%H:%M IST")
+        weather_cache["valid"] = True
+        logging.info(f"Updated {WEATHER_LABEL} weather: {weather_cache['temp']}°C, {condition}")
+    except Exception as exc:
+        logging.warning(f"Weather fetch failed for {WEATHER_LABEL}: {exc}")
+
+
+async def weather_scheduler() -> None:
+    while True:
+        await refresh_weather()
+        await asyncio.sleep(WEATHER_INTERVAL_SEC)
+
+
 # ===================== MQTT Listener (Nicla Sense Env) =====================
 def _on_mqtt_connect(client, userdata, flags, rc):
     if rc == 0:
@@ -269,10 +344,12 @@ async def lifespan(app: FastAPI):
     mqtt_thread = threading.Thread(target=start_mqtt_loop, daemon=True)
     mqtt_thread.start()
     poll_task = asyncio.create_task(quote_scheduler())
+    weather_task = asyncio.create_task(weather_scheduler())
     try:
         yield
     finally:
         poll_task.cancel()
+        weather_task.cancel()
 
 
 app = FastAPI(title="Ticker Board API", lifespan=lifespan)
@@ -285,6 +362,7 @@ async def health():
         "market_open": is_market_open(),
         "quotes_cached": len(quotes_cache),
         "env_valid": env_cache["valid"],
+        "weather_valid": weather_cache["valid"],
     }
 
 
@@ -326,6 +404,11 @@ async def get_env():
     return JSONResponse({**env_cache, "age_sec": age_sec, "stale": stale})
 
 
+@app.get("/api/weather")
+async def get_weather():
+    return JSONResponse(weather_cache)
+
+
 @app.get("/api/trend")
 async def get_trend():
     return JSONResponse(load_trend())
@@ -340,6 +423,7 @@ async def get_admin_config():
             "statuses": list(TREND_META.keys()),
             "last_updated": last_updated,
             "env": env_cache,
+            "weather": weather_cache,
             "market_open": is_market_open(),
         }
     )
@@ -371,6 +455,7 @@ async def update_admin_config(payload: AdminConfigIn):
 @app.post("/api/admin/refresh")
 async def force_refresh():
     await refresh_all_quotes()
+    await refresh_weather()
     return JSONResponse({"ok": True, "last_updated": last_updated})
 
 
@@ -538,7 +623,7 @@ def kiosk_view():
   .env-col {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 12px;
   }
   .env-title {
     font-size: 1rem;
@@ -553,38 +638,73 @@ def kiosk_view():
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 18px 22px;
+    padding: 14px 18px;
     border-left: 6px solid var(--blue);
     display: flex;
     justify-content: space-between;
-    align-items: baseline;
+    align-items: center;
   }
   .env-card.warn { border-left-color: var(--magenta); }
-  .env-val { font-size: 2.1rem; font-weight: 700; }
-  .env-unit { font-size: 1rem; color: var(--muted); margin-left: 6px; }
+  .env-val { font-size: 1.9rem; font-weight: 700; }
+  .env-unit { font-size: 0.95rem; color: var(--muted); margin-left: 4px; }
   .env-badge {
-    font-size: 0.72rem;
+    font-size: 0.7rem;
     font-weight: 700;
-    padding: 3px 8px;
+    padding: 2px 7px;
     border-radius: 5px;
     color: #fff;
-    margin-left: 8px;
+    margin-left: 6px;
     vertical-align: middle;
   }
-  .env-left { display: flex; flex-direction: column; gap: 4px; }
-  .env-sub { font-size: 0.78rem; color: var(--muted); }
+  .env-left { display: flex; flex-direction: column; gap: 3px; }
+  .env-sub { font-size: 0.76rem; color: var(--muted); }
   .env-stale-banner {
     background: #FFFBEB;
     color: #B45309;
     border: 1px solid #FCD34D;
     border-radius: 8px;
-    padding: 6px 10px;
-    font-size: 0.8rem;
+    padding: 5px 9px;
+    font-size: 0.78rem;
     font-weight: 700;
   }
   .env-cards-stale {
     opacity: 0.55;
     filter: grayscale(0.3);
+  }
+  .weather-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 18px;
+    border-left: 6px solid var(--blue);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+  }
+  .weather-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .weather-icon {
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+  }
+  .weather-loc {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--muted);
+    letter-spacing: 0.04em;
+  }
+  .weather-cond {
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .weather-right {
+    text-align: right;
   }
   footer {
     background: var(--footer-bg);
@@ -616,7 +736,8 @@ def kiosk_view():
         <span>NICLA SENSE ENV</span>
         <span id="env-status"></span>
       </div>
-      <div id="env-cards" style="display:flex;flex-direction:column;gap:14px;"></div>
+      <div id="env-cards" style="display:flex;flex-direction:column;gap:12px;"></div>
+      <div id="weather-card" class="weather-card"></div>
     </section>
   </main>
   <footer>
@@ -636,6 +757,7 @@ function toggleTheme() {
   applyTheme(current === 'dark' ? 'light' : 'dark');
   loadQuotes();
   loadEnv();
+  loadWeather();
 }
 
 (function initTheme() {
@@ -643,6 +765,48 @@ function toggleTheme() {
   const saved = params.get('theme') || localStorage.getItem('kiosk_theme') || 'dark';
   applyTheme(saved === 'light' ? 'light' : 'dark');
 })();
+
+function weatherSvg(icon, isDay) {
+  if (icon === 'sun') {
+    if (!isDay) {
+      return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
+        <path d="M40 16a18 18 0 1 0 10 32 16 16 0 1 1-10-32z" fill="#93C5FD" stroke="#3B82F6" stroke-width="2.5"/>
+      </svg>`;
+    }
+    return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
+      <circle cx="32" cy="32" r="13" fill="#FBBF24"/>
+      <g stroke="#F59E0B" stroke-width="3" stroke-linecap="round">
+        <line x1="32" y1="8" x2="32" y2="14"/><line x1="32" y1="50" x2="32" y2="56"/>
+        <line x1="8" y1="32" x2="14" y2="32"/><line x1="50" y1="32" x2="56" y2="32"/>
+        <line x1="15" y1="15" x2="19" y2="19"/><line x1="45" y1="45" x2="49" y2="49"/>
+        <line x1="49" y1="15" x2="45" y2="19"/><line x1="19" y1="45" x2="15" y2="49"/>
+      </g>
+    </svg>`;
+  }
+  if (icon === 'rain') {
+    return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
+      <path d="M18 38h28a10 10 0 0 0 1-20 14 14 0 0 0-27-3A11 11 0 0 0 18 38z" fill="#94A3B8"/>
+      <g stroke="#3B82F6" stroke-width="3" stroke-linecap="round">
+        <line x1="22" y1="44" x2="19" y2="52"/><line x1="32" y1="44" x2="29" y2="52"/><line x1="42" y1="44" x2="39" y2="52"/>
+      </g>
+    </svg>`;
+  }
+  if (icon === 'storm') {
+    return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
+      <path d="M18 36h28a10 10 0 0 0 1-20 14 14 0 0 0-27-3A11 11 0 0 0 18 36z" fill="#64748B"/>
+      <polygon points="34,37 24,50 31,50 28,60 40,45 33,45" fill="#FBBF24"/>
+    </svg>`;
+  }
+  if (icon === 'cloud') {
+    return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
+      <path d="M18 44h28a10 10 0 0 0 1-20 14 14 0 0 0-27-3A11 11 0 0 0 18 44z" fill="#94A3B8"/>
+    </svg>`;
+  }
+  return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
+    <circle cx="24" cy="24" r="10" fill="${isDay ? '#FBBF24' : '#93C5FD'}"/>
+    <path d="M22 44h24a9 9 0 0 0 1-18 12 12 0 0 0-23-2A9 9 0 0 0 22 44z" fill="#94A3B8"/>
+  </svg>`;
+}
 
 async function loadQuotes() {
   try {
@@ -766,9 +930,35 @@ async function loadEnv() {
   } catch (err) {}
 }
 
-loadQuotes(); loadEnv();
+async function loadWeather() {
+  try {
+    const r = await fetch('/api/weather');
+    const w = await r.json();
+    const el = document.getElementById('weather-card');
+    if (!w.valid) {
+      el.innerHTML = `<div class="weather-loc">${w.location} WEATHER · LOADING...</div>`;
+      return;
+    }
+    el.innerHTML = `
+      <div class="weather-left">
+        ${weatherSvg(w.icon, w.is_day)}
+        <div>
+          <div class="weather-loc">${w.location} · ${w.last_updated}</div>
+          <div class="weather-cond">${w.condition}</div>
+          <div class="env-sub">RH ${w.humidity}% · Wind ${w.wind_kmh} km/h</div>
+        </div>
+      </div>
+      <div class="weather-right">
+        <span class="env-val">${w.temp.toFixed(1)}</span><span class="env-unit">°C</span>
+      </div>
+    `;
+  } catch (err) {}
+}
+
+loadQuotes(); loadEnv(); loadWeather();
 setInterval(loadQuotes, 15000);
 setInterval(loadEnv, 5000);
+setInterval(loadWeather, 60000);
 </script>
 </body>
 </html>"""
@@ -972,7 +1162,7 @@ async function loadConfig() {
 
   document.getElementById('st-mkt').textContent = 'Market: ' + (d.market_open ? 'LIVE' : 'CLOSED');
   document.getElementById('st-ts').textContent = 'Quotes Updated: ' + (d.last_updated || '--');
-  document.getElementById('env-raw').textContent = JSON.stringify(d.env, null, 2);
+  document.getElementById('env-raw').textContent = JSON.stringify({env: d.env, weather: d.weather}, null, 2);
 }
 
 async function saveConfig() {
