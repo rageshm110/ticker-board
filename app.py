@@ -9,12 +9,12 @@ from pathlib import Path
 from typing import Dict, List
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
-from fastapi.responses import HTMLResponse
 
 import httpx
 import paho.mqtt.client as mqtt
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel, Field
 
 # ===================== Configuration =====================
 logging.basicConfig(
@@ -25,10 +25,13 @@ logging.basicConfig(
 IST = ZoneInfo("Asia/Kolkata")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 TICKERS_FILE = Path(os.getenv("TICKERS_FILE", str(DATA_DIR / "tickers.json")))
+TREND_FILE = Path(os.getenv("TREND_FILE", str(DATA_DIR / "market_trend.json")))
 
 MQTT_BROKER = os.getenv("MQTT_BROKER", "192.168.0.176")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 MQTT_TOPIC = os.getenv("MQTT_TOPIC", "env/nicla")
+
+MAX_TICKERS = 5
 
 DEFAULT_TICKERS: List[Dict[str, str]] = [
     {"symbol": "SEDEMAC.NS", "label": "SEDEMAC"},
@@ -37,6 +40,20 @@ DEFAULT_TICKERS: List[Dict[str, str]] = [
     {"symbol": "^NSEI", "label": "NIFTY 50"},
     {"symbol": "^BSESN", "label": "SENSEX"},
 ]
+
+TREND_META = {
+    "Confirmed Uptrend": {"color": "#00A854", "bg": "#ECFDF3", "hint": "Best time to buy breakouts"},
+    "Uptrend Under Pressure": {"color": "#D97706", "bg": "#FFFBEB", "hint": "Distribution days rising; caution"},
+    "Rally Attempt": {"color": "#1951FF", "bg": "#EEF2FF", "hint": "Wait for follow-through day"},
+    "Market in Correction": {"color": "#E6007B", "bg": "#FDF2F8", "hint": "Avoid fresh buys; preserve capital"},
+}
+
+DEFAULT_TREND: dict = {
+    "status": "Confirmed Uptrend",
+    "dist_days": 0,
+    "note": "",
+    "updated_at": "",
+}
 
 # ===================== Global State =====================
 quotes_cache: Dict[str, dict] = {}
@@ -53,11 +70,28 @@ env_cache: dict = {
 }
 
 
+# ===================== Pydantic Models =====================
+class TickerItem(BaseModel):
+    symbol: str = Field(..., min_length=1, max_length=32)
+    label: str = Field(..., min_length=1, max_length=20)
+
+
+class MarketTrendIn(BaseModel):
+    status: str
+    dist_days: int = Field(0, ge=0, le=20)
+    note: str = Field("", max_length=60)
+
+
+class AdminConfigIn(BaseModel):
+    tickers: List[TickerItem]
+    trend: MarketTrendIn
+
+
 # ===================== Helpers =====================
 def is_market_open() -> bool:
     """NSE/BSE regular session: Mon–Fri, 09:15–15:30 IST."""
     now = datetime.now(IST)
-    if now.weekday() >= 5:  # Saturday=5, Sunday=6
+    if now.weekday() >= 5:
         return False
     current_t = now.time()
     return dtime(9, 15) <= current_t <= dtime(15, 30)
@@ -68,10 +102,44 @@ def load_tickers() -> List[Dict[str, str]]:
         try:
             data = json.loads(TICKERS_FILE.read_text(encoding="utf-8"))
             if isinstance(data, list) and data:
-                return data
+                return data[:MAX_TICKERS]
         except Exception as exc:
             logging.warning(f"Failed to read {TICKERS_FILE}, using defaults: {exc}")
     return DEFAULT_TICKERS
+
+
+def save_tickers(tickers: List[Dict[str, str]]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    TICKERS_FILE.write_text(json.dumps(tickers[:MAX_TICKERS], indent=2), encoding="utf-8")
+
+
+def load_trend() -> dict:
+    base = DEFAULT_TREND.copy()
+    if TREND_FILE.exists():
+        try:
+            data = json.loads(TREND_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                base.update(data)
+        except Exception as exc:
+            logging.warning(f"Failed to read {TREND_FILE}, using defaults: {exc}")
+    if base["status"] not in TREND_META:
+        base["status"] = "Confirmed Uptrend"
+    meta = TREND_META[base["status"]]
+    return {**base, "color": meta["color"], "bg": meta["bg"], "hint": meta["hint"]}
+
+
+def save_trend(trend: MarketTrendIn) -> dict:
+    if trend.status not in TREND_META:
+        raise HTTPException(status_code=400, detail="Invalid market trend status")
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "status": trend.status,
+        "dist_days": trend.dist_days,
+        "note": trend.note.strip(),
+        "updated_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M IST"),
+    }
+    TREND_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return load_trend()
 
 
 # ===================== Yahoo Finance Polling =====================
@@ -106,9 +174,10 @@ async def fetch_one(client: httpx.AsyncClient, symbol: str, label: str) -> dict:
             logging.warning(f"Fetch failed for {symbol} (attempt {attempt + 1}): {exc}")
             await asyncio.sleep(0.5)
 
-    # Stale-cache fallback: keep previous valid quote if available
     if symbol in quotes_cache and quotes_cache[symbol].get("valid"):
-        return quotes_cache[symbol]
+        cached = quotes_cache[symbol].copy()
+        cached["label"] = label
+        return cached
 
     return {
         "symbol": symbol,
@@ -127,7 +196,7 @@ async def refresh_all_quotes() -> None:
         for t in tickers:
             result = await fetch_one(client, t["symbol"], t["label"])
             quotes_cache[result["symbol"]] = result
-            await asyncio.sleep(0.25)  # Gentle stagger to avoid Yahoo rate-limiting
+            await asyncio.sleep(0.25)
 
     last_updated = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
     logging.info(f"Updated {len(tickers)} tickers at {last_updated}")
@@ -156,7 +225,6 @@ def _on_mqtt_connect(client, userdata, flags, rc):
 def _on_mqtt_message(client, userdata, msg):
     try:
         payload = json.loads(msg.payload.decode("utf-8"))
-        # Matches Nicla Sense Env payload: {"temp":32.2,"hum":69.4,"iaq":1.0,"eco2":400}
         env_cache["temp"] = round(
             float(payload.get("temp", payload.get("temperature", env_cache["temp"]))), 1
         )
@@ -189,14 +257,12 @@ def start_mqtt_loop() -> None:
         logging.error(f"MQTT connection error ({MQTT_BROKER}:{MQTT_PORT}): {exc}")
 
 
-# ===================== FastAPI Lifespan & Routes =====================
+# ===================== FastAPI Lifespan & API Routes =====================
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-
     mqtt_thread = threading.Thread(target=start_mqtt_loop, daemon=True)
     mqtt_thread.start()
-
     poll_task = asyncio.create_task(quote_scheduler())
     try:
         yield
@@ -224,7 +290,9 @@ async def get_quotes():
     for t in tickers:
         sym = t["symbol"]
         if sym in quotes_cache:
-            ordered_quotes.append(quotes_cache[sym])
+            q = quotes_cache[sym].copy()
+            q["label"] = t["label"]
+            ordered_quotes.append(q)
         else:
             ordered_quotes.append(
                 {
@@ -240,6 +308,7 @@ async def get_quotes():
         {
             "market_open": is_market_open(),
             "last_updated": last_updated,
+            "trend": load_trend(),
             "quotes": ordered_quotes,
         }
     )
@@ -250,6 +319,55 @@ async def get_env():
     return JSONResponse(env_cache)
 
 
+@app.get("/api/trend")
+async def get_trend():
+    return JSONResponse(load_trend())
+
+
+@app.get("/api/admin/config")
+async def get_admin_config():
+    return JSONResponse(
+        {
+            "tickers": load_tickers(),
+            "trend": load_trend(),
+            "statuses": list(TREND_META.keys()),
+            "last_updated": last_updated,
+            "env": env_cache,
+            "market_open": is_market_open(),
+        }
+    )
+
+
+@app.post("/api/admin/config")
+async def update_admin_config(payload: AdminConfigIn):
+    if len(payload.tickers) == 0 or len(payload.tickers) > MAX_TICKERS:
+        raise HTTPException(
+            status_code=400, detail=f"Provide between 1 and {MAX_TICKERS} tickers."
+        )
+    cleaned = [
+        {"symbol": t.symbol.strip().upper(), "label": t.label.strip().upper()}
+        for t in payload.tickers
+    ]
+    save_tickers(cleaned)
+    saved_trend = save_trend(payload.trend)
+    await refresh_all_quotes()
+    return JSONResponse(
+        {
+            "ok": True,
+            "tickers": cleaned,
+            "trend": saved_trend,
+            "last_updated": last_updated,
+        }
+    )
+
+
+@app.post("/api/admin/refresh")
+async def force_refresh():
+    await refresh_all_quotes()
+    return JSONResponse({"ok": True, "last_updated": last_updated})
+
+
+# ===================== Kiosk View (/kiosk) =====================
 @app.get("/kiosk", response_class=HTMLResponse)
 def kiosk_view():
     return """<!DOCTYPE html>
@@ -289,6 +407,11 @@ def kiosk_view():
     font-size: 1.4rem;
     font-weight: 700;
   }
+  .header-right {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+  }
   .status {
     display: flex;
     align-items: center;
@@ -326,28 +449,52 @@ def kiosk_view():
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    min-height: 135px;
+    min-height: 138px;
   }
   .card.neg { border-left-color: var(--magenta); }
-  .card.full { grid-column: span 2; }
   .card-top {
     display: flex;
     justify-content: space-between;
     align-items: center;
   }
-  .label { font-size: 1.15rem; font-weight: 700; color: var(--muted); }
+  .label { font-size: 1.05rem; font-weight: 700; color: var(--muted); }
   .pill {
     padding: 6px 12px;
     border-radius: 6px;
     color: #fff;
-    font-size: 1rem;
+    font-size: 0.98rem;
     font-weight: 700;
     background: var(--blue);
   }
   .pill.neg { background: var(--magenta); }
-  .price { font-size: 2.6rem; font-weight: 700; margin-top: 10px; }
-  .chg { font-size: 1.1rem; font-weight: 600; color: var(--blue); margin-top: 4px; }
+  .price { font-size: 2.5rem; font-weight: 700; margin-top: 10px; }
+  .chg { font-size: 1.05rem; font-weight: 600; color: var(--blue); margin-top: 4px; }
   .chg.neg { color: var(--magenta); }
+  .trend-card {
+    border-left: 6px solid var(--green);
+    justify-content: space-between;
+  }
+  .trend-status {
+    font-size: 1.6rem;
+    font-weight: 700;
+    line-height: 1.2;
+    margin-top: 8px;
+  }
+  .trend-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 10px;
+    font-size: 0.92rem;
+    color: var(--muted);
+  }
+  .dist-pill {
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: #fff;
+  }
   .env-col {
     display: flex;
     flex-direction: column;
@@ -384,14 +531,15 @@ def kiosk_view():
   @media (max-width: 900px) {
     main { grid-template-columns: 1fr; overflow-y: auto; }
     .grid-stocks { grid-template-columns: 1fr; }
-    .card.full { grid-column: span 1; }
   }
 </style>
 </head>
 <body>
   <header>
     <div>TICKER BOARD</div>
-    <div class="status"><span id="dot" class="dot"></span><span id="mkt">CLOSED</span></div>
+    <div class="header-right">
+      <div class="status"><span id="dot" class="dot"></span><span id="mkt">CLOSED</span></div>
+    </div>
   </header>
   <main>
     <section id="stocks" class="grid-stocks"></section>
@@ -412,13 +560,12 @@ async function loadQuotes() {
     document.getElementById('mkt').textContent = d.market_open ? 'LIVE' : 'CLOSED';
     document.getElementById('dot').className = 'dot' + (d.market_open ? ' live' : '');
     document.getElementById('ts-quotes').textContent = 'X8 Quotes: ' + (d.last_updated || '--');
-    const el = document.getElementById('stocks');
-    el.innerHTML = d.quotes.map((q, i) => {
+
+    const stockCards = d.quotes.slice(0, 5).map((q) => {
       const neg = q.pct_change < 0;
       const cls = neg ? 'neg' : '';
-      const full = (i === d.quotes.length - 1 && d.quotes.length % 2 === 1) ? ' full' : '';
       const sign = q.change >= 0 ? '+' : '';
-      return `<div class="card ${cls}${full}">
+      return `<div class="card ${cls}">
         <div class="card-top">
           <span class="label">${q.label}</span>
           <span class="pill ${cls}">${q.valid ? (q.pct_change >= 0 ? '+' : '') + q.pct_change.toFixed(2) + '%' : 'N/A'}</span>
@@ -427,6 +574,20 @@ async function loadQuotes() {
         <div class="chg ${cls}">${q.valid ? sign + q.change.toFixed(2) + ' pts' : 'No data'}</div>
       </div>`;
     }).join('');
+
+    const t = d.trend || {status: 'Confirmed Uptrend', color: '#00A854', bg: '#ECFDF3', dist_days: 0, note: '', hint: ''};
+    const trendCard = `<div class="card trend-card" style="border-left-color:${t.color};background:${t.bg};">
+      <div class="card-top">
+        <span class="label">MARKET TREND</span>
+        <span class="dist-pill" style="background:${t.color};">${t.dist_days} DIST</span>
+      </div>
+      <div class="trend-status" style="color:${t.color};">${t.status}</div>
+      <div class="trend-meta">
+        <span>${t.note || t.hint || ''}</span>
+      </div>
+    </div>`;
+
+    document.getElementById('stocks').innerHTML = stockCards + trendCard;
   } catch (e) {}
 }
 
@@ -449,6 +610,263 @@ async function loadEnv() {
 loadQuotes(); loadEnv();
 setInterval(loadQuotes, 15000);
 setInterval(loadEnv, 5000);
+</script>
+</body>
+</html>"""
+
+
+# ===================== Admin Portal (/admin) =====================
+@app.get("/admin", response_class=HTMLResponse)
+def admin_view():
+    return """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ticker Board Admin</title>
+<style>
+  :root {
+    --blue: #1951FF;
+    --bg: #F4F6FA;
+    --card: #FFFFFF;
+    --text: #141824;
+    --muted: #6B7280;
+    --border: #E2E6EE;
+    --green: #00A854;
+    --magenta: #E6007B;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Intel One Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: var(--bg);
+    color: var(--text);
+    padding-bottom: 40px;
+  }
+  header {
+    background: var(--blue);
+    color: #fff;
+    padding: 16px 28px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  header a {
+    color: #fff;
+    text-decoration: none;
+    font-size: 0.95rem;
+    padding: 6px 12px;
+    border: 1px solid rgba(255,255,255,0.45);
+    border-radius: 6px;
+  }
+  .wrap {
+    max-width: 820px;
+    margin: 24px auto;
+    padding: 0 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 20px 22px;
+  }
+  h2 {
+    font-size: 1rem;
+    color: var(--muted);
+    letter-spacing: 0.05em;
+    margin-bottom: 14px;
+  }
+  .ticker-row {
+    display: grid;
+    grid-template-columns: 36px 1.2fr 1fr;
+    gap: 10px;
+    margin-bottom: 10px;
+    align-items: center;
+  }
+  .slot-num {
+    font-weight: 700;
+    color: var(--muted);
+    text-align: center;
+  }
+  input, select {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-family: inherit;
+    font-size: 0.95rem;
+    background: #fff;
+  }
+  .trend-grid {
+    display: grid;
+    grid-template-columns: 2fr 1fr;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+  label {
+    display: block;
+    font-size: 0.8rem;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+  .actions {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    margin-top: 8px;
+  }
+  button {
+    padding: 10px 18px;
+    border: none;
+    border-radius: 8px;
+    font-family: inherit;
+    font-weight: 700;
+    font-size: 0.95rem;
+    cursor: pointer;
+  }
+  .btn-primary { background: var(--blue); color: #fff; }
+  .btn-secondary { background: #E5E7EB; color: var(--text); }
+  #msg { font-size: 0.9rem; font-weight: 700; }
+  .status-line {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.88rem;
+    color: var(--muted);
+    margin-bottom: 8px;
+  }
+  pre {
+    background: #F1F5F9;
+    padding: 12px;
+    border-radius: 8px;
+    font-size: 0.85rem;
+    overflow-x: auto;
+  }
+</style>
+</head>
+<body>
+  <header>
+    <div style="font-size:1.25rem;font-weight:700;">TICKER BOARD · ADMIN</div>
+    <a href="/kiosk">Open Kiosk →</a>
+  </header>
+  <div class="wrap">
+    <div class="panel">
+      <h2>TRACKED SYMBOLS (FIXED 5 SLOTS)</h2>
+      <div id="ticker-rows"></div>
+    </div>
+
+    <div class="panel">
+      <h2>MARKET TREND (MARKETSMITH STYLE)</h2>
+      <div class="trend-grid">
+        <div>
+          <label for="trend-status">OUTLOOK STATUS</label>
+          <select id="trend-status"></select>
+        </div>
+        <div>
+          <label for="trend-dist">DISTRIBUTION DAYS</label>
+          <input id="trend-dist" type="number" min="0" max="20" value="0">
+        </div>
+      </div>
+      <div>
+        <label for="trend-note">SHORT NOTE (OPTIONAL, MAX 60 CHARS)</label>
+        <input id="trend-note" type="text" maxlength="60" placeholder="e.g. Nifty holding 50-DMA">
+      </div>
+    </div>
+
+    <div class="actions">
+      <button class="btn-primary" onclick="saveConfig()">Save & Refresh</button>
+      <button class="btn-secondary" onclick="forceRefresh()">Refresh Quotes Only</button>
+      <span id="msg"></span>
+    </div>
+
+    <div class="panel">
+      <h2>SYSTEM STATUS & NICLA ENV</h2>
+      <div class="status-line">
+        <span id="st-mkt">Market: --</span>
+        <span id="st-ts">Quotes Updated: --</span>
+      </div>
+      <pre id="env-raw">Loading...</pre>
+    </div>
+  </div>
+<script>
+let currentTickers = [];
+
+async function loadConfig() {
+  const r = await fetch('/api/admin/config');
+  const d = await r.json();
+  currentTickers = d.tickers || [];
+  while (currentTickers.length < 5) currentTickers.push({symbol: '', label: ''});
+
+  document.getElementById('ticker-rows').innerHTML = currentTickers.slice(0, 5).map((t, i) => `
+    <div class="ticker-row">
+      <div class="slot-num">#${i + 1}</div>
+      <input id="sym-${i}" type="text" value="${t.symbol}" placeholder="e.g. SEDEMAC.NS">
+      <input id="lbl-${i}" type="text" value="${t.label}" placeholder="Label">
+    </div>
+  `).join('');
+
+  const sel = document.getElementById('trend-status');
+  sel.innerHTML = d.statuses.map(s => `<option value="${s}" ${s === d.trend.status ? 'selected' : ''}>${s}</option>`).join('');
+  document.getElementById('trend-dist').value = d.trend.dist_days ?? 0;
+  document.getElementById('trend-note').value = d.trend.note || '';
+
+  document.getElementById('st-mkt').textContent = 'Market: ' + (d.market_open ? 'LIVE' : 'CLOSED');
+  document.getElementById('st-ts').textContent = 'Quotes Updated: ' + (d.last_updated || '--');
+  document.getElementById('env-raw').textContent = JSON.stringify(d.env, null, 2);
+}
+
+async function saveConfig() {
+  const msg = document.getElementById('msg');
+  msg.style.color = '#1951FF';
+  msg.textContent = 'Saving...';
+
+  const tickers = [];
+  for (let i = 0; i < 5; i++) {
+    const symbol = document.getElementById(`sym-${i}`).value.trim();
+    const label = document.getElementById(`lbl-${i}`).value.trim();
+    if (symbol && label) tickers.push({symbol, label});
+  }
+
+  const payload = {
+    tickers,
+    trend: {
+      status: document.getElementById('trend-status').value,
+      dist_days: parseInt(document.getElementById('trend-dist').value || '0', 10),
+      note: document.getElementById('trend-note').value.trim(),
+    }
+  };
+
+  const r = await fetch('/api/admin/config', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload),
+  });
+
+  if (r.ok) {
+    msg.style.color = '#00A854';
+    msg.textContent = 'Saved & refreshed!';
+    loadConfig();
+  } else {
+    const err = await r.json().catch(() => ({}));
+    msg.style.color = '#E6007B';
+    msg.textContent = err.detail || 'Save failed';
+  }
+}
+
+async function forceRefresh() {
+  const msg = document.getElementById('msg');
+  msg.style.color = '#1951FF';
+  msg.textContent = 'Refreshing...';
+  const r = await fetch('/api/admin/refresh', {method: 'POST'});
+  if (r.ok) {
+    msg.style.color = '#00A854';
+    msg.textContent = 'Quotes refreshed!';
+    loadConfig();
+  }
+}
+
+loadConfig();
 </script>
 </body>
 </html>"""
