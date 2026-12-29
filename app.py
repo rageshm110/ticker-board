@@ -199,7 +199,6 @@ def compute_env_deltas() -> dict:
         return {"temp_delta": None, "hum_delta": None, "ref_label": ""}
     now_ts = time.time()
     target_ts = now_ts - 3600
-    # Pick oldest entry within last hour, or the entry closest to 1h ago
     ref = min(env_history, key=lambda x: abs(x[0] - target_ts))
     age_min = max(1, int((now_ts - ref[0]) / 60))
     if age_min < 2:
@@ -725,45 +724,68 @@ def kiosk_view():
     background: var(--card);
     border: 1.5px solid var(--pos);
     border-radius: 12px;
-    padding: 16px 18px 14px;
+    padding: 15px 18px 13px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
     min-height: 0;
   }
+  .trend-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
   .trend-title {
-    font-size: 0.88rem;
+    font-size: 0.82rem;
     font-weight: 700;
     color: var(--muted);
     letter-spacing: 0.05em;
   }
   .trend-main {
-    font-size: clamp(1.35rem, 1.9vw, 1.8rem);
+    font-size: clamp(1.2rem, 1.65vw, 1.55rem);
     font-weight: 700;
+    line-height: 1.15;
     margin-top: 4px;
   }
-  .trend-dist {
-    font-size: 0.78rem;
+  .dist-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .dist-pips {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+  }
+  .dist-pip {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--track);
+  }
+  .dist-txt {
+    font-size: 0.72rem;
     color: var(--muted);
-    letter-spacing: 0.04em;
-    margin-top: 2px;
+    letter-spacing: 0.03em;
   }
   .trend-segs {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     gap: 6px;
-    margin-top: 10px;
+    margin-top: 8px;
   }
   .trend-seg {
     display: flex;
     flex-direction: column;
     gap: 5px;
-    font-size: 0.68rem;
+    font-size: 0.66rem;
     color: var(--muted);
     text-align: center;
   }
   .trend-bar {
-    height: 7px;
+    height: 6px;
     border-radius: 99px;
     background: var(--track);
   }
@@ -772,9 +794,9 @@ def kiosk_view():
     font-weight: 700;
   }
   .trend-note {
-    font-size: 0.76rem;
+    font-size: 0.75rem;
     color: var(--muted);
-    margin-top: 6px;
+    margin-top: 5px;
   }
   /* Right Panel: 2x2 Env Grid + Full-width Weather Card */
   .env-grid {
@@ -978,6 +1000,36 @@ function sparkSvg(points, prevClose, color) {
   </svg>`;
 }
 
+function trendGaugeSvg(idx, activeColor) {
+  const angles = [-68, -22, 22, 68];
+  const angle = angles[idx] ?? 68;
+  return `<svg viewBox="0 0 120 72" width="118" height="70" style="flex-shrink:0;">
+    <path d="M 16 62 A 44 44 0 0 1 32 28" fill="none" stroke="#F43F5E" stroke-width="8" stroke-linecap="round" opacity="${idx===0?1:0.22}"/>
+    <path d="M 36 24 A 44 44 0 0 1 58 18" fill="none" stroke="#3B82F6" stroke-width="8" stroke-linecap="round" opacity="${idx===1?1:0.22}"/>
+    <path d="M 62 18 A 44 44 0 0 1 84 24" fill="none" stroke="#F59E0B" stroke-width="8" stroke-linecap="round" opacity="${idx===2?1:0.22}"/>
+    <path d="M 88 28 A 44 44 0 0 1 104 62" fill="none" stroke="#22C55E" stroke-width="8" stroke-linecap="round" opacity="${idx===3?1:0.22}"/>
+    <g transform="translate(60,62) rotate(${angle})">
+      <line x1="0" y1="0" x2="0" y2="-36" stroke="${activeColor}" stroke-width="3.5" stroke-linecap="round"/>
+      <circle cx="0" cy="0" r="5" fill="${activeColor}"/>
+    </g>
+  </svg>`;
+}
+
+function distPipsHtml(count) {
+  const total = 8;
+  const filled = Math.min(total, Math.max(0, count || 0));
+  let html = '';
+  for (let i = 0; i < total; i++) {
+    let style = '';
+    if (i < filled) {
+      const col = filled <= 2 ? '#22C55E' : (filled <= 4 ? '#F59E0B' : '#F43F5E');
+      style = `background:${col};`;
+    }
+    html += `<span class="dist-pip" style="${style}"></span>`;
+  }
+  return html;
+}
+
 function weatherSvg(icon, isDay) {
   if (icon === 'sun') {
     if (!isDay) {
@@ -1063,11 +1115,17 @@ async function loadQuotes() {
       </div>`;
     }).join('');
 
-    const trendCard = `<div class="trend-card" style="border-color:${t.color};">
-      <div>
-        <div class="trend-title">MARKET TREND</div>
-        <div class="trend-main" style="color:${t.color};">${t.status}</div>
-        <div class="trend-dist">${t.dist_days} DISTRIBUTION DAY${t.dist_days === 1 ? '' : 'S'}</div>
+    const trendCard = `<div class="trend-card" style="border-color:${t.color};background:linear-gradient(135deg, ${t.color}22 0%, var(--card) 68%);">
+      <div class="trend-top">
+        <div>
+          <div class="trend-title">MARKET TREND</div>
+          <div class="trend-main" style="color:${t.color};">${t.status}</div>
+          <div class="dist-row">
+            <div class="dist-pips">${distPipsHtml(t.dist_days)}</div>
+            <span class="dist-txt">${t.dist_days} DIST DAY${t.dist_days === 1 ? '' : 'S'}</span>
+          </div>
+        </div>
+        ${trendGaugeSvg(t.idx, t.color)}
       </div>
       <div>
         <div class="trend-segs">${segs}</div>
