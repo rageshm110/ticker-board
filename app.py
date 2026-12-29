@@ -762,7 +762,7 @@ def kiosk_view():
     background: var(--card);
     border: 1.5px solid var(--pos);
     border-radius: 16px;
-    padding: 14px 18px 12px;
+    padding: 16px 18px 14px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -772,62 +772,65 @@ def kiosk_view():
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
+    flex: 1;
   }
   .trend-title {
-    font-size: 0.78rem;
+    font-size: 0.82rem;
     font-weight: 600;
     color: var(--muted);
     letter-spacing: 0.05em;
   }
   .trend-main {
-    font-size: clamp(1.25rem, 1.6vw, 1.55rem);
+    font-size: clamp(1.4rem, 1.8vw, 1.8rem);
     font-weight: 700;
     line-height: 1.15;
-    margin-top: 2px;
+    margin-top: 4px;
   }
   .dist-label {
-    font-size: 0.7rem;
+    font-size: 0.74rem;
     font-weight: 600;
     color: var(--muted);
     letter-spacing: 0.04em;
-    margin-top: 6px;
+    margin-top: 10px;
   }
   .dist-pips {
     display: flex;
-    gap: 5px;
+    gap: 6px;
     align-items: center;
-    margin-top: 4px;
+    margin-top: 6px;
   }
   .dist-pip {
-    width: 8px;
-    height: 8px;
+    width: 10px;
+    height: 10px;
     border-radius: 9999px;
     background: var(--track);
+    border: 1px solid var(--card-border);
   }
   .trend-pills {
     display: flex;
-    gap: 6px;
+    gap: 7px;
     flex-wrap: nowrap;
     margin-top: 6px;
   }
   .trend-pill {
-    font-size: 0.68rem;
+    font-size: 0.72rem;
     font-weight: 600;
-    padding: 4px 10px;
+    padding: 5px 11px;
     border-radius: 9999px;
     background: var(--chip-bg);
+    border: 1px solid var(--card-border);
     color: var(--muted);
     white-space: nowrap;
   }
   .trend-pill.active {
-    color: #0D1F14;
+    border-color: transparent;
     font-weight: 700;
   }
   .trend-note {
-    font-size: 0.75rem;
+    font-size: 0.78rem;
     color: var(--muted);
-    margin-top: 6px;
+    margin-top: 7px;
   }
 
   /* ===== Right Panel: 35% Width Env Stack ===== */
@@ -843,22 +846,32 @@ def kiosk_view():
     background: var(--card);
     border: 1px solid var(--card-border);
     border-radius: 16px;
-    padding: 12px 16px;
+    padding: 14px 16px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    min-height: 0;
+  }
+  .env-wide-left {
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    min-height: 0;
+    gap: 4px;
+    min-width: 118px;
+  }
+  .env-wide-right {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 12px;
   }
   .env-wide-top {
     display: flex;
     justify-content: space-between;
     align-items: center;
-  }
-  .env-wide-body {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 14px;
   }
   .env-name {
     font-size: 0.78rem;
@@ -874,21 +887,25 @@ def kiosk_view():
     border: 1px solid;
   }
   .env-val {
-    font-size: clamp(1.55rem, 2.05vw, 2rem);
+    font-size: clamp(1.7rem, 2.2vw, 2.15rem);
     font-weight: 700;
     line-height: 1.05;
   }
   .env-unit {
-    font-size: 0.92rem;
+    font-size: 0.95rem;
     color: var(--muted);
     margin-left: 3px;
   }
   .gauge-track {
-    flex: 1;
+    width: 100%;
     height: 8px;
     border-radius: 9999px;
     background: var(--track);
     position: relative;
+  }
+  .gauge-fill {
+    height: 100%;
+    border-radius: 9999px;
   }
   .gauge-marker {
     position: absolute;
@@ -901,11 +918,11 @@ def kiosk_view():
     box-shadow: 0 0 0 2px var(--card);
   }
   .env-foot {
-    font-size: 0.74rem;
+    font-size: 0.75rem;
     color: var(--muted);
   }
   .env-pair {
-    flex: 0.92;
+    flex: 1.0;
     display: grid;
     grid-template-columns: repeat(2, 1fr);
     gap: 12px;
@@ -915,7 +932,7 @@ def kiosk_view():
     background: var(--card);
     border: 1px solid var(--card-border);
     border-radius: 16px;
-    padding: 12px 14px;
+    padding: 13px 15px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -928,18 +945,18 @@ def kiosk_view():
 
   /* Material 3 Weather Card */
   .weather-card {
-    flex: 1.55;
+    flex: 1.65;
     background: var(--card);
     border: 1px solid var(--card-border);
     border-radius: 16px;
-    padding: 14px 16px;
+    padding: 15px 18px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
     min-height: 0;
   }
   .weather-hdr {
-    font-size: 0.78rem;
+    font-size: 0.8rem;
     font-weight: 600;
     color: var(--muted);
     letter-spacing: 0.04em;
@@ -949,37 +966,39 @@ def kiosk_view():
   .weather-main {
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: 18px;
   }
   .weather-icon {
-    width: 58px;
-    height: 58px;
+    width: 74px;
+    height: 74px;
     flex-shrink: 0;
   }
   .weather-temp {
-    font-size: clamp(1.85rem, 2.35vw, 2.3rem);
+    font-size: clamp(2.15rem, 2.75vw, 2.75rem);
     font-weight: 700;
-    line-height: 1.05;
+    line-height: 1.02;
   }
   .weather-cond {
-    font-size: 0.84rem;
+    font-size: 0.92rem;
     color: var(--muted);
-    margin-top: 2px;
+    margin-top: 4px;
   }
   .weather-chips {
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
     gap: 8px;
-    flex-wrap: nowrap;
   }
   .w-chip {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    font-size: 0.72rem;
+    justify-content: center;
+    gap: 6px;
+    font-size: 0.75rem;
     font-weight: 500;
-    padding: 4px 10px;
+    padding: 6px 8px;
     border-radius: 9999px;
     background: var(--chip-bg);
+    border: 1px solid var(--card-border);
     color: var(--text);
     white-space: nowrap;
   }
@@ -987,12 +1006,13 @@ def kiosk_view():
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 0.76rem;
+    font-size: 0.8rem;
     font-weight: 500;
     color: var(--text);
     background: var(--chip-bg);
+    border: 1px solid var(--card-border);
     border-radius: 12px;
-    padding: 8px 12px;
+    padding: 9px 12px;
   }
 
   /* Subtle M3 Weather Animations */
@@ -1007,7 +1027,7 @@ def kiosk_view():
   }
   @keyframes w-pulse {
     0%, 100% { transform: scale(1); opacity: 0.22; }
-    50% { transform: scale(1.1); opacity: 0.36; }
+    50% { transform: scale(1.1); opacity: 0.38; }
   }
   .w-cloud { animation: w-float 4.5s ease-in-out infinite; }
   .w-drop { animation: w-rain 1.4s ease-in-out infinite; }
@@ -1042,7 +1062,7 @@ def kiosk_view():
         <span id="env-status"></span>
       </div>
       <div class="env-stack">
-        <div id="env-area" style="display:flex;flex-direction:column;gap:12px;flex:2.76;min-height:0;"></div>
+        <div id="env-area" style="display:flex;flex-direction:column;gap:12px;flex:2.84;min-height:0;"></div>
         <div id="weather-card" class="weather-card"></div>
       </div>
     </section>
@@ -1116,15 +1136,15 @@ function sparkSvg(points, prevClose, color, id) {
 function trendGaugeSvg(idx, activeColor) {
   const angles = [-68, -22, 22, 68];
   const angle = angles[idx] ?? 68;
-  return `<svg viewBox="0 0 120 72" width="112" height="66" style="flex-shrink:0;">
+  return `<svg viewBox="0 0 120 72" width="136" height="80" style="flex-shrink:0;">
     <path d="M 16 62 A 44 44 0 0 1 104 62" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="10" stroke-linecap="round"/>
     <path d="M 16 62 A 44 44 0 0 1 32 28" fill="none" stroke="${idx===0?activeColor:'transparent'}" stroke-width="10" stroke-linecap="round"/>
     <path d="M 36 24 A 44 44 0 0 1 58 18" fill="none" stroke="${idx===1?activeColor:'transparent'}" stroke-width="10" stroke-linecap="round"/>
     <path d="M 62 18 A 44 44 0 0 1 84 24" fill="none" stroke="${idx===2?activeColor:'transparent'}" stroke-width="10" stroke-linecap="round"/>
     <path d="M 88 28 A 44 44 0 0 1 104 62" fill="none" stroke="${idx===3?activeColor:'transparent'}" stroke-width="10" stroke-linecap="round"/>
     <g transform="translate(60,62) rotate(${angle})">
-      <line x1="0" y1="0" x2="0" y2="-34" stroke="${activeColor}" stroke-width="3.5" stroke-linecap="round"/>
-      <circle cx="0" cy="0" r="5" fill="${activeColor}"/>
+      <line x1="0" y1="0" x2="0" y2="-35" stroke="${activeColor}" stroke-width="3.6" stroke-linecap="round"/>
+      <circle cx="0" cy="0" r="5.5" fill="${activeColor}"/>
     </g>
   </svg>`;
 }
@@ -1137,7 +1157,7 @@ function distPipsHtml(count) {
     let style = '';
     if (i < filled) {
       const col = filled <= 1 ? '#81C995' : (filled <= 3 ? '#FDD663' : '#F28B82');
-      style = `background:${col};`;
+      style = `background:${col};border-color:${col};`;
     }
     html += `<span class="dist-pip" style="${style}"></span>`;
   }
@@ -1148,40 +1168,43 @@ function weatherSvg(icon, isDay) {
   if (icon === 'sun') {
     if (!isDay) {
       return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-        <circle class="w-halo" cx="32" cy="32" r="22" fill="#8AB4F8"/>
-        <path d="M40 14a18 18 0 1 0 10 34 15 15 0 1 1-10-34z" fill="#FDD663"/>
+        <circle class="w-halo" cx="32" cy="32" r="24" fill="#8AB4F8"/>
+        <path d="M40 13a19 19 0 1 0 10 36 16 16 0 1 1-10-36z" fill="#FDD663"/>
       </svg>`;
     }
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-      <circle class="w-halo" cx="32" cy="32" r="22" fill="#FDD663"/>
-      <circle cx="32" cy="32" r="14" fill="#FDD663"/>
+      <circle class="w-halo" cx="32" cy="32" r="24" fill="#FDD663"/>
+      <circle cx="32" cy="32" r="15" fill="#FDD663"/>
     </svg>`;
   }
   if (icon === 'rain') {
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-      <circle cx="42" cy="20" r="9" fill="${isDay ? '#FDD663' : '#8AB4F8'}" opacity="0.28"/>
-      <path class="w-cloud" d="M18 39h28a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 18 39z" fill="#E8EAED"/>
+      <circle cx="44" cy="19" r="10" fill="${isDay ? '#FDD663' : '#8AB4F8'}" opacity="0.35"/>
+      <path d="M24 38h24a8 8 0 0 0 1-16 11 11 0 0 0-21-2A8 8 0 0 0 24 38z" fill="#94A3B8" opacity="0.5"/>
+      <path class="w-cloud" d="M16 40h28a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 16 40z" fill="#E8EAED"/>
       <g stroke="#8AB4F8" stroke-width="3.2" stroke-linecap="round">
-        <line class="w-drop" x1="23" y1="45" x2="20" y2="52"/>
-        <line class="w-drop-2" x1="33" y1="45" x2="30" y2="52"/>
-        <line class="w-drop" x1="43" y1="45" x2="40" y2="52"/>
+        <line class="w-drop" x1="22" y1="46" x2="19" y2="54"/>
+        <line class="w-drop-2" x1="32" y1="46" x2="29" y2="54"/>
+        <line class="w-drop" x1="42" y1="46" x2="39" y2="54"/>
       </g>
     </svg>`;
   }
   if (icon === 'storm') {
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-      <path class="w-cloud" d="M18 37h28a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 18 37z" fill="#CBD5E1"/>
-      <polygon points="34,37 24,49 31,49 28,59 40,44 33,44" fill="#FDD663"/>
+      <path d="M24 36h24a8 8 0 0 0 1-16 11 11 0 0 0-21-2A8 8 0 0 0 24 36z" fill="#64748B" opacity="0.6"/>
+      <path class="w-cloud" d="M16 38h28a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 16 38z" fill="#CBD5E1"/>
+      <polygon points="34,38 24,50 31,50 28,60 40,45 33,45" fill="#FDD663"/>
     </svg>`;
   }
   if (icon === 'cloud') {
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-      <path class="w-cloud" d="M18 44h28a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 18 44z" fill="#CBD5E1"/>
+      <path d="M24 36h26a8 8 0 0 0 1-16 11 11 0 0 0-21-2A8 8 0 0 0 24 36z" fill="#94A3B8" opacity="0.55"/>
+      <path class="w-cloud" d="M14 46h30a9 9 0 0 0 1-18 13 13 0 0 0-26-3A10 10 0 0 0 14 46z" fill="#E2E8F0"/>
     </svg>`;
   }
   return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-    <circle cx="42" cy="22" r="10" fill="${isDay ? '#FDD663' : '#8AB4F8'}"/>
-    <path class="w-cloud" d="M16 44h28a9 9 0 0 0 1-18 12 12 0 0 0-23-2A9 9 0 0 0 16 44z" fill="#E8EAED"/>
+    <circle cx="43" cy="21" r="11" fill="${isDay ? '#FDD663' : '#8AB4F8'}"/>
+    <path class="w-cloud" d="M14 46h30a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 14 46z" fill="#E8EAED"/>
   </svg>`;
 }
 
@@ -1321,31 +1344,31 @@ async function loadEnv() {
 
     areaEl.innerHTML = `
       <div class="env-wide">
-        <div class="env-wide-top">
+        <div class="env-wide-left">
           <span class="env-name">TEMPERATURE</span>
-          <span class="env-badge" style="color:${t.color};border-color:${t.color}88;background:${t.color}1F;">${t.label}</span>
-        </div>
-        <div class="env-wide-body">
           <div><span class="env-val">${e.temp.toFixed(1)}</span><span class="env-unit">°C</span></div>
+          <div class="env-foot">${tDelta}</div>
+        </div>
+        <div class="env-wide-right">
+          <span class="env-badge" style="color:${t.color};border-color:${t.color}88;background:${t.color}1F;">${t.label}</span>
           <div class="gauge-track" style="background:linear-gradient(90deg, #8AB4F8, #81C995, #FDD663, #F28B82);">
             <div class="gauge-marker" style="left:${clampPct(e.temp, 16, 40)}%;"></div>
           </div>
         </div>
-        <div class="env-foot">${tDelta}</div>
       </div>
 
       <div class="env-wide">
-        <div class="env-wide-top">
+        <div class="env-wide-left">
           <span class="env-name">HUMIDITY</span>
-          <span class="env-badge" style="color:${h.color};border-color:${h.color}88;background:${h.color}1F;">${h.label}</span>
-        </div>
-        <div class="env-wide-body">
           <div><span class="env-val">${e.humidity.toFixed(1)}</span><span class="env-unit">%</span></div>
+          <div class="env-foot">${hDelta}</div>
+        </div>
+        <div class="env-wide-right">
+          <span class="env-badge" style="color:${h.color};border-color:${h.color}88;background:${h.color}1F;">${h.label}</span>
           <div class="gauge-track" style="background:linear-gradient(90deg, #8AB4F8, #81C995, #FDD663, #F28B82);">
             <div class="gauge-marker" style="left:${clampPct(e.humidity, 0, 100)}%;"></div>
           </div>
         </div>
-        <div class="env-foot">${hDelta}</div>
       </div>
 
       <div class="env-pair">
@@ -1355,6 +1378,7 @@ async function loadEnv() {
             <span class="env-badge" style="color:${q.color};border-color:${q.color}88;background:${q.color}1F;">${q.label}</span>
           </div>
           <div><span class="env-val">${e.iaq}</span><span class="env-unit">idx</span></div>
+          <div class="gauge-track"><div class="gauge-fill" style="width:${Math.max(10, clampPct(e.iaq, 0, 200))}%;background:${q.color};"></div></div>
           <div class="env-foot">TVOC: ${e.tvoc} ppb · ${q.label === 'GOOD' ? 'Fresh air' : q.label}</div>
         </div>
 
@@ -1364,6 +1388,7 @@ async function loadEnv() {
             <span class="env-badge" style="color:${c.color};border-color:${c.color}88;background:${c.color}1F;">${c.label}</span>
           </div>
           <div><span class="env-val">${e.eco2}</span><span class="env-unit">ppm</span></div>
+          <div class="gauge-track"><div class="gauge-fill" style="width:${Math.max(10, clampPct(e.eco2, 400, 2000))}%;background:${c.color};"></div></div>
           <div class="env-foot">Ventilation: ${c.label === 'FRESH' ? 'Good' : c.label}</div>
         </div>
       </div>
@@ -1389,9 +1414,10 @@ function renderWeather() {
     cmp = `Outdoor is ${diff >= 0 ? '+' : ''}${diff.toFixed(1)}°C ${word} than indoor (${lastIndoorTemp.toFixed(1)}°C)`;
   }
 
-  const windIco = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2m15.73-8.27A2.5 2.5 0 1 1 19.5 12H2"/></svg>`;
-  const humIco  = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>`;
-  const rainIco = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242M16 14v6M8 14v6M12 16v6"/></svg>`;
+  const icoCol = getComputedStyle(document.documentElement).getPropertyValue('--blue').trim() || '#8AB4F8';
+  const windIco = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${icoCol}" stroke-width="2.2" stroke-linecap="round"><path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2m15.73-8.27A2.5 2.5 0 1 1 19.5 12H2"/></svg>`;
+  const humIco  = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${icoCol}" stroke-width="2.2" stroke-linecap="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>`;
+  const rainIco = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${icoCol}" stroke-width="2.2" stroke-linecap="round"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242M16 14v6M8 14v6M12 16v6"/></svg>`;
 
   el.innerHTML = `
     <div class="weather-hdr">
@@ -1411,7 +1437,7 @@ function renderWeather() {
       <span class="w-chip">${rainIco} ${w.precip_mm} mm</span>
     </div>
     <div class="weather-cmp">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 17 13.5 8.5 8.5 13.5 2 7"/><polyline points="16 17 22 17 22 11"/></svg>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${icoCol}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 17 13.5 8.5 8.5 13.5 2 7"/><polyline points="16 17 22 17 22 11"/></svg>
       <span>${esc(cmp)}</span>
     </div>
   `;
