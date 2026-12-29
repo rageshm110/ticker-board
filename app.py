@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import threading
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, time as dtime
 from pathlib import Path
@@ -30,6 +31,7 @@ TREND_FILE = Path(os.getenv("TREND_FILE", str(DATA_DIR / "market_trend.json")))
 MQTT_BROKER = os.getenv("MQTT_BROKER", "192.168.0.176")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 MQTT_TOPIC = os.getenv("MQTT_TOPIC", "env/nicla")
+ENV_STALE_SEC = int(os.getenv("ENV_STALE_SEC", "60"))
 
 MAX_TICKERS = 5
 
@@ -68,6 +70,7 @@ env_cache: dict = {
     "last_updated": "",
     "valid": False,
 }
+last_env_ts: float = 0.0
 
 
 # ===================== Pydantic Models =====================
@@ -223,6 +226,7 @@ def _on_mqtt_connect(client, userdata, flags, rc):
 
 
 def _on_mqtt_message(client, userdata, msg):
+    global last_env_ts
     try:
         payload = json.loads(msg.payload.decode("utf-8"))
         env_cache["temp"] = round(
@@ -242,6 +246,7 @@ def _on_mqtt_message(client, userdata, msg):
         )
         env_cache["last_updated"] = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
         env_cache["valid"] = True
+        last_env_ts = time.time()
     except Exception as exc:
         logging.warning(f"MQTT parse error on {msg.topic}: {exc}")
 
@@ -316,7 +321,9 @@ async def get_quotes():
 
 @app.get("/api/env")
 async def get_env():
-    return JSONResponse(env_cache)
+    age_sec = int(time.time() - last_env_ts) if last_env_ts > 0 else -1
+    stale = (age_sec < 0) or (age_sec > ENV_STALE_SEC)
+    return JSONResponse({**env_cache, "age_sec": age_sec, "stale": stale})
 
 
 @app.get("/api/trend")
@@ -396,6 +403,7 @@ def kiosk_view():
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    cursor: none;
   }
   header {
     background: var(--blue);
@@ -505,6 +513,9 @@ def kiosk_view():
     font-weight: 700;
     color: var(--muted);
     letter-spacing: 0.05em;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
   }
   .env-card {
     background: var(--card);
@@ -519,6 +530,30 @@ def kiosk_view():
   .env-card.warn { border-left-color: var(--magenta); }
   .env-val { font-size: 2.1rem; font-weight: 700; }
   .env-unit { font-size: 1rem; color: var(--muted); margin-left: 6px; }
+  .env-badge {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 5px;
+    color: #fff;
+    margin-left: 8px;
+    vertical-align: middle;
+  }
+  .env-left { display: flex; flex-direction: column; gap: 4px; }
+  .env-sub { font-size: 0.78rem; color: var(--muted); }
+  .env-stale-banner {
+    background: #FFFBEB;
+    color: #B45309;
+    border: 1px solid #FCD34D;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+  .env-cards-stale {
+    opacity: 0.55;
+    filter: grayscale(0.3);
+  }
   footer {
     background: #EAEEF5;
     border-top: 1px solid var(--border);
@@ -532,18 +567,6 @@ def kiosk_view():
     main { grid-template-columns: 1fr; overflow-y: auto; }
     .grid-stocks { grid-template-columns: 1fr; }
   }
-  body { cursor: none; } /* optional: hides mouse pointer on Zebronics kiosk */
-  .env-badge {
-    font-size: 0.72rem;
-    font-weight: 700;
-    padding: 3px 8px;
-    border-radius: 5px;
-    color: #fff;
-    margin-left: 8px;
-    vertical-align: middle;
-  }
-  .env-left { display: flex; flex-direction: column; gap: 4px; }
-  .env-sub { font-size: 0.78rem; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -556,7 +579,10 @@ def kiosk_view():
   <main>
     <section id="stocks" class="grid-stocks"></section>
     <section class="env-col">
-      <div class="env-title">NICLA SENSE ENV</div>
+      <div class="env-title">
+        <span>NICLA SENSE ENV</span>
+        <span id="env-status"></span>
+      </div>
       <div id="env-cards" style="display:flex;flex-direction:column;gap:14px;"></div>
     </section>
   </main>
@@ -615,7 +641,23 @@ async function loadEnv() {
     const r = await fetch('/api/env');
     const e = await r.json();
     document.getElementById('ts-env').textContent = 'Nicla Env: ' + (e.last_updated || '--');
-    if (!e.valid) return;
+
+    const statusEl = document.getElementById('env-status');
+    const cardsEl = document.getElementById('env-cards');
+
+    if (!e.valid) {
+      statusEl.innerHTML = `<span class="env-stale-banner">WAITING FOR MQTT</span>`;
+      return;
+    }
+
+    if (e.stale) {
+      const ageTxt = e.age_sec >= 60 ? `${Math.floor(e.age_sec / 60)}m ago` : `${e.age_sec}s ago`;
+      statusEl.innerHTML = `<span class="env-stale-banner">STALE · ${ageTxt}</span>`;
+      cardsEl.className = 'env-cards-stale';
+    } else {
+      statusEl.innerHTML = `<span style="color:#00A854;font-weight:700;font-size:0.8rem;">● LIVE</span>`;
+      cardsEl.className = '';
+    }
 
     const t = envStyle(e.temp, [
       { max: 20,   label: 'COOL',    color: '#1951FF', bg: '#EEF2FF' },
@@ -660,7 +702,7 @@ async function loadEnv() {
         </div>
       </div>`;
 
-    document.getElementById('env-cards').innerHTML =
+    cardsEl.innerHTML =
       card('TEMPERATURE', e.temp.toFixed(1), '°C', t) +
       card('HUMIDITY', e.humidity.toFixed(1), '%', h) +
       card('IAQ', e.iaq, 'idx', q, e.tvoc ? `TVOC: ${e.tvoc} ppb` : '') +
