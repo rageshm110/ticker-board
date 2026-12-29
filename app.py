@@ -532,6 +532,18 @@ def kiosk_view():
     main { grid-template-columns: 1fr; overflow-y: auto; }
     .grid-stocks { grid-template-columns: 1fr; }
   }
+  body { cursor: none; } /* optional: hides mouse pointer on Zebronics kiosk */
+  .env-badge {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 5px;
+    color: #fff;
+    margin-left: 8px;
+    vertical-align: middle;
+  }
+  .env-left { display: flex; flex-direction: column; gap: 4px; }
+  .env-sub { font-size: 0.78rem; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -591,19 +603,68 @@ async function loadQuotes() {
   } catch (e) {}
 }
 
+function envStyle(val, rules) {
+  for (const r of rules) {
+    if (val <= r.max) return r;
+  }
+  return rules[rules.length - 1];
+}
+
 async function loadEnv() {
   try {
     const r = await fetch('/api/env');
     const e = await r.json();
     document.getElementById('ts-env').textContent = 'Nicla Env: ' + (e.last_updated || '--');
     if (!e.valid) return;
-    const warn = e.iaq > 100 ? ' warn' : '';
-    document.getElementById('env-cards').innerHTML = `
-      <div class="env-card"><span class="label">TEMPERATURE</span><div><span class="env-val">${e.temp.toFixed(1)}</span><span class="env-unit">°C</span></div></div>
-      <div class="env-card"><span class="label">HUMIDITY</span><div><span class="env-val">${e.humidity.toFixed(1)}</span><span class="env-unit">%</span></div></div>
-      <div class="env-card${warn}"><span class="label">IAQ</span><div><span class="env-val">${e.iaq}</span><span class="env-unit">idx</span></div></div>
-      <div class="env-card${warn}"><span class="label">eCO2</span><div><span class="env-val">${e.eco2}</span><span class="env-unit">ppm</span></div></div>
-    `;
+
+    const t = envStyle(e.temp, [
+      { max: 20,   label: 'COOL',    color: '#1951FF', bg: '#EEF2FF' },
+      { max: 28,   label: 'COMFORT', color: '#00A854', bg: '#ECFDF3' },
+      { max: 33,   label: 'WARM',    color: '#D97706', bg: '#FFFBEB' },
+      { max: 999,  label: 'HOT',     color: '#E6007B', bg: '#FDF2F8' },
+    ]);
+
+    const h = envStyle(e.humidity, [
+      { max: 39.9, label: 'DRY',   color: '#1951FF', bg: '#EEF2FF' },
+      { max: 60,   label: 'IDEAL', color: '#00A854', bg: '#ECFDF3' },
+      { max: 70,   label: 'HUMID', color: '#D97706', bg: '#FFFBEB' },
+      { max: 999,  label: 'HIGH',  color: '#E6007B', bg: '#FDF2F8' },
+    ]);
+
+    const q = envStyle(e.iaq, [
+      { max: 50,   label: 'GOOD', color: '#00A854', bg: '#ECFDF3' },
+      { max: 100,  label: 'MOD',  color: '#1951FF', bg: '#EEF2FF' },
+      { max: 150,  label: 'FAIR', color: '#D97706', bg: '#FFFBEB' },
+      { max: 9999, label: 'POOR', color: '#E6007B', bg: '#FDF2F8' },
+    ]);
+
+    const c = envStyle(e.eco2, [
+      { max: 800,   label: 'FRESH',     color: '#00A854', bg: '#ECFDF3' },
+      { max: 1000,  label: 'OK',        color: '#1951FF', bg: '#EEF2FF' },
+      { max: 1500,  label: 'STUFFY',    color: '#D97706', bg: '#FFFBEB' },
+      { max: 99999, label: 'VENTILATE', color: '#E6007B', bg: '#FDF2F8' },
+    ]);
+
+    const card = (name, val, unit, st, sub = '') => `
+      <div class="env-card" style="border-left-color:${st.color};background:${st.bg};">
+        <div class="env-left">
+          <div>
+            <span class="label">${name}</span>
+            <span class="env-badge" style="background:${st.color};">${st.label}</span>
+          </div>
+          ${sub ? `<span class="env-sub">${sub}</span>` : ''}
+        </div>
+        <div>
+          <span class="env-val" style="color:${st.color};">${val}</span>
+          <span class="env-unit">${unit}</span>
+        </div>
+      </div>`;
+
+    document.getElementById('env-cards').innerHTML =
+      card('TEMPERATURE', e.temp.toFixed(1), '°C', t) +
+      card('HUMIDITY', e.humidity.toFixed(1), '%', h) +
+      card('IAQ', e.iaq, 'idx', q, e.tvoc ? `TVOC: ${e.tvoc} ppb` : '') +
+      card('eCO2', e.eco2, 'ppm', c);
   } catch (err) {}
 }
 
