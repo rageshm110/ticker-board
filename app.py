@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -16,6 +17,7 @@ import httpx
 import paho.mqtt.client as mqtt
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 # ===================== Configuration =====================
@@ -26,6 +28,7 @@ logging.basicConfig(
 
 IST = ZoneInfo("Asia/Kolkata")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
+STATIC_DIR = Path(os.getenv("STATIC_DIR", "/app/static"))
 TICKERS_FILE = Path(os.getenv("TICKERS_FILE", str(DATA_DIR / "tickers.json")))
 TREND_FILE = Path(os.getenv("TREND_FILE", str(DATA_DIR / "market_trend.json")))
 
@@ -107,6 +110,19 @@ WMO_CODES = {
     96: ("Storm + Hail", "storm"),
     99: ("Severe Storm", "storm"),
 }
+
+# Offline-safe inline SVG favicon (data analysis chart motif) until /static/data-analysis.png is placed on disk
+_INLINE_FAVICON_SVG = (
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
+    "<rect width='64' height='64' rx='14' fill='#0F1520'/>"
+    "<rect x='12' y='36' width='9' height='16' rx='2' fill='#38BDF8'/>"
+    "<rect x='27.5' y='24' width='9' height='28' rx='2' fill='#22C55E'/>"
+    "<rect x='43' y='14' width='9' height='38' rx='2' fill='#F59E0B'/>"
+    "</svg>"
+)
+INLINE_FAVICON_DATA_URI = "data:image/svg+xml;base64," + base64.b64encode(
+    _INLINE_FAVICON_SVG.encode("utf-8")
+).decode("ascii")
 
 # ===================== Global State =====================
 quotes_cache: Dict[str, dict] = {}
@@ -241,6 +257,13 @@ def downsample(points: List[float], target: int = 38) -> List[float]:
         return [round(p, 2) for p in points]
     step = (len(points) - 1) / (target - 1)
     return [round(points[int(round(i * step))], 2) for i in range(target)]
+
+
+def _favicon_href() -> str:
+    icon_path = STATIC_DIR / "data-analysis.png"
+    if icon_path.exists():
+        return "/static/data-analysis.png"
+    return INLINE_FAVICON_DATA_URI
 
 
 # ===================== Yahoo Finance Polling =====================
@@ -438,7 +461,10 @@ async def lifespan(app: FastAPI):
         weather_task.cancel()
 
 
-app = FastAPI(title="Ticker Board API", lifespan=lifespan)
+app = FastAPI(title="Mirage Market & Env Pulse", lifespan=lifespan)
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 @app.get("/health")
@@ -553,14 +579,18 @@ async def force_refresh():
 # ===================== Kiosk View (/kiosk) =====================
 @app.get("/kiosk", response_class=HTMLResponse)
 def kiosk_view():
-    return """<!DOCTYPE html>
+    icon_href = _favicon_href()
+    icon_type = ' type="image/png"' if icon_href.startswith("/static/") else ' type="image/svg+xml"'
+    return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Ticker Board Kiosk</title>
+<title>Mirage Market &amp; Env Pulse — Live Ticker &amp; Telemetry</title>
+<link rel="icon"{icon_type} href="{icon_href}">
+<link rel="shortcut icon" href="{icon_href}">
 <style>
-  :root {
+  :root {{
     --pos: #16A34A;
     --neg: #DC2626;
     --amber: #D97706;
@@ -574,8 +604,8 @@ def kiosk_view():
     --text: #0F172A;
     --muted: #475569;
     --btn-bg: rgba(15, 23, 42, 0.06);
-  }
-  [data-theme="dark"] {
+  }}
+  [data-theme="dark"] {{
     --pos: #22C55E;
     --neg: #F87171;
     --amber: #F59E0B;
@@ -589,9 +619,9 @@ def kiosk_view():
     --text: #F1F5F9;
     --muted: #8B9BB4;
     --btn-bg: rgba(255, 255, 255, 0.07);
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
+  }}
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
     font-family: "Google Sans", "Roboto", system-ui, -apple-system, sans-serif;
     font-variant-numeric: tabular-nums;
     background: var(--bg);
@@ -600,14 +630,14 @@ def kiosk_view():
     padding: 16px;
     overflow: hidden;
     cursor: none;
-  }
-  .board {
+  }}
+  .board {{
     height: 100%;
     display: grid;
     grid-template-columns: 1.85fr 1fr;
     gap: 16px;
-  }
-  .panel {
+  }}
+  .panel {{
     background: var(--panel);
     border: 1px solid var(--card-border);
     border-radius: 20px;
@@ -616,8 +646,8 @@ def kiosk_view():
     flex-direction: column;
     gap: 12px;
     min-height: 0;
-  }
-  .panel-hdr {
+  }}
+  .panel-hdr {{
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -626,23 +656,23 @@ def kiosk_view():
     color: var(--muted);
     letter-spacing: 0.06em;
     height: 26px;
-  }
-  .hdr-title {
+  }}
+  .hdr-title {{
     display: inline-flex;
     align-items: center;
     gap: 8px;
-  }
-  .hdr-right {
+  }}
+  .hdr-right {{
     display: flex;
     align-items: center;
     gap: 12px;
-  }
-  .clock {
+  }}
+  .clock {{
     font-size: 0.92rem;
     color: var(--text);
     font-weight: 500;
-  }
-  .theme-btn {
+  }}
+  .theme-btn {{
     background: var(--btn-bg);
     color: var(--text);
     border: 1px solid var(--card-border);
@@ -652,22 +682,22 @@ def kiosk_view():
     font-size: 0.7rem;
     font-weight: 600;
     cursor: pointer;
-  }
-  .live-pill {
+  }}
+  .live-pill {{
     display: inline-flex;
     align-items: center;
     gap: 6px;
     font-size: 0.8rem;
     font-weight: 600;
     color: var(--pos);
-  }
-  .live-dot {
+  }}
+  .live-dot {{
     width: 8px;
     height: 8px;
     border-radius: 9999px;
     background: var(--pos);
-  }
-  .stale-pill {
+  }}
+  .stale-pill {{
     background: rgba(245, 158, 11, 0.16);
     color: var(--amber);
     border: 1px solid rgba(245, 158, 11, 0.45);
@@ -675,18 +705,18 @@ def kiosk_view():
     padding: 3px 10px;
     font-size: 0.72rem;
     font-weight: 600;
-  }
+  }}
 
   /* ===== Left Panel: 65% Width 2x3 Grid ===== */
-  .stocks-grid {
+  .stocks-grid {{
     flex: 1;
     display: grid;
     grid-template-columns: repeat(2, 1fr);
     grid-template-rows: repeat(3, 1fr);
     gap: 12px;
     min-height: 0;
-  }
-  .stock-card {
+  }}
+  .stock-card {{
     background: var(--card);
     border: 1px solid var(--card-border);
     border-radius: 16px;
@@ -695,59 +725,59 @@ def kiosk_view():
     flex-direction: column;
     justify-content: space-between;
     min-height: 0;
-  }
-  .stock-top {
+  }}
+  .stock-top {{
     display: flex;
     justify-content: space-between;
     align-items: flex-end;
     gap: 8px;
-  }
-  .stock-lbl {
+  }}
+  .stock-lbl {{
     font-size: 0.88rem;
     font-weight: 600;
     color: var(--muted);
     letter-spacing: 0.04em;
-  }
-  .stock-price {
+  }}
+  .stock-price {{
     font-size: clamp(1.75rem, 2.35vw, 2.3rem);
     font-weight: 700;
     color: var(--text);
     line-height: 1.05;
     margin-top: 2px;
-  }
-  .stock-chg {
+  }}
+  .stock-chg {{
     font-size: 0.88rem;
     font-weight: 600;
     text-align: right;
     white-space: nowrap;
-  }
-  .spark-wrap {
+  }}
+  .spark-wrap {{
     flex: 1;
     min-height: 44px;
     margin: 6px 0 4px;
-  }
-  .range-row {
+  }}
+  .range-row {{
     display: flex;
     align-items: center;
     gap: 10px;
     font-size: 0.76rem;
     color: var(--muted);
-  }
-  .range-track {
+  }}
+  .range-track {{
     flex: 1;
     height: 4px;
     background: var(--track);
     border-radius: 9999px;
     position: relative;
-  }
-  .range-fill {
+  }}
+  .range-fill {{
     position: absolute;
     left: 0;
     top: 0;
     height: 100%;
     border-radius: 9999px;
-  }
-  .range-dot {
+  }}
+  .range-dot {{
     position: absolute;
     top: 50%;
     transform: translate(-50%, -50%);
@@ -755,10 +785,10 @@ def kiosk_view():
     height: 11px;
     border-radius: 9999px;
     border: 2px solid var(--card);
-  }
+  }}
 
   /* Market Trend Hero Card */
-  .trend-card {
+  .trend-card {{
     background: var(--card);
     border: 1.5px solid var(--pos);
     border-radius: 16px;
@@ -767,53 +797,53 @@ def kiosk_view():
     flex-direction: column;
     justify-content: space-between;
     min-height: 0;
-  }
-  .trend-top {
+  }}
+  .trend-top {{
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 12px;
     flex: 1;
-  }
-  .trend-title {
+  }}
+  .trend-title {{
     font-size: 0.82rem;
     font-weight: 600;
     color: var(--muted);
     letter-spacing: 0.05em;
-  }
-  .trend-main {
+  }}
+  .trend-main {{
     font-size: clamp(1.4rem, 1.8vw, 1.8rem);
     font-weight: 700;
     line-height: 1.15;
     margin-top: 4px;
-  }
-  .dist-label {
+  }}
+  .dist-label {{
     font-size: 0.74rem;
     font-weight: 600;
     color: var(--muted);
     letter-spacing: 0.04em;
     margin-top: 10px;
-  }
-  .dist-pips {
+  }}
+  .dist-pips {{
     display: flex;
     gap: 6px;
     align-items: center;
     margin-top: 6px;
-  }
-  .dist-pip {
+  }}
+  .dist-pip {{
     width: 10px;
     height: 10px;
     border-radius: 9999px;
     background: var(--track);
     border: 1px solid var(--card-border);
-  }
-  .trend-pills {
+  }}
+  .trend-pills {{
     display: flex;
     gap: 7px;
     flex-wrap: nowrap;
     margin-top: 6px;
-  }
-  .trend-pill {
+  }}
+  .trend-pill {{
     font-size: 0.72rem;
     font-weight: 600;
     padding: 5px 11px;
@@ -822,26 +852,26 @@ def kiosk_view():
     border: 1px solid var(--card-border);
     color: var(--muted);
     white-space: nowrap;
-  }
-  .trend-pill.active {
+  }}
+  .trend-pill.active {{
     border-color: transparent;
     font-weight: 700;
-  }
-  .trend-note {
+  }}
+  .trend-note {{
     font-size: 0.78rem;
     color: var(--muted);
     margin-top: 7px;
-  }
+  }}
 
   /* ===== Right Panel: 35% Width Env Stack ===== */
-  .env-stack {
+  .env-stack {{
     flex: 1;
     display: flex;
     flex-direction: column;
     gap: 12px;
     min-height: 0;
-  }
-  .env-wide {
+  }}
+  .env-wide {{
     flex: 0.92;
     background: var(--card);
     border: 1px solid var(--card-border);
@@ -852,62 +882,62 @@ def kiosk_view():
     align-items: center;
     gap: 16px;
     min-height: 0;
-  }
-  .env-wide-left {
+  }}
+  .env-wide-left {{
     display: flex;
     flex-direction: column;
     justify-content: space-between;
     gap: 4px;
     min-width: 118px;
-  }
-  .env-wide-right {
+  }}
+  .env-wide-right {{
     flex: 1;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
     justify-content: center;
     gap: 12px;
-  }
-  .env-wide-top {
+  }}
+  .env-wide-top {{
     display: flex;
     justify-content: space-between;
     align-items: center;
-  }
-  .env-name {
+  }}
+  .env-name {{
     font-size: 0.78rem;
     font-weight: 600;
     color: var(--muted);
     letter-spacing: 0.04em;
-  }
-  .env-badge {
+  }}
+  .env-badge {{
     font-size: 0.68rem;
     font-weight: 700;
     padding: 3px 10px;
     border-radius: 9999px;
     border: 1px solid;
-  }
-  .env-val {
+  }}
+  .env-val {{
     font-size: clamp(1.7rem, 2.2vw, 2.15rem);
     font-weight: 700;
     line-height: 1.05;
-  }
-  .env-unit {
+  }}
+  .env-unit {{
     font-size: 0.95rem;
     color: var(--muted);
     margin-left: 3px;
-  }
-  .gauge-track {
+  }}
+  .gauge-track {{
     width: 100%;
     height: 8px;
     border-radius: 9999px;
     background: var(--track);
     position: relative;
-  }
-  .gauge-fill {
+  }}
+  .gauge-fill {{
     height: 100%;
     border-radius: 9999px;
-  }
-  .gauge-marker {
+  }}
+  .gauge-marker {{
     position: absolute;
     top: 50%;
     transform: translate(-50%, -50%);
@@ -916,19 +946,19 @@ def kiosk_view():
     border-radius: 3px;
     background: var(--text);
     box-shadow: 0 0 0 2px var(--card);
-  }
-  .env-foot {
+  }}
+  .env-foot {{
     font-size: 0.75rem;
     color: var(--muted);
-  }
-  .env-pair {
+  }}
+  .env-pair {{
     flex: 1.0;
     display: grid;
     grid-template-columns: repeat(2, 1fr);
     gap: 12px;
     min-height: 0;
-  }
-  .env-mini {
+  }}
+  .env-mini {{
     background: var(--card);
     border: 1px solid var(--card-border);
     border-radius: 16px;
@@ -937,14 +967,14 @@ def kiosk_view():
     flex-direction: column;
     justify-content: space-between;
     min-height: 0;
-  }
-  .env-stale {
+  }}
+  .env-stale {{
     opacity: 0.55;
     filter: grayscale(0.35);
-  }
+  }}
 
   /* Material 3 Weather Card */
-  .weather-card {
+  .weather-card {{
     flex: 1.65;
     background: var(--card);
     border: 1px solid var(--card-border);
@@ -954,41 +984,41 @@ def kiosk_view():
     flex-direction: column;
     justify-content: space-between;
     min-height: 0;
-  }
-  .weather-hdr {
+  }}
+  .weather-hdr {{
     font-size: 0.8rem;
     font-weight: 600;
     color: var(--muted);
     letter-spacing: 0.04em;
     display: flex;
     justify-content: space-between;
-  }
-  .weather-main {
+  }}
+  .weather-main {{
     display: flex;
     align-items: center;
     gap: 18px;
-  }
-  .weather-icon {
+  }}
+  .weather-icon {{
     width: 74px;
     height: 74px;
     flex-shrink: 0;
-  }
-  .weather-temp {
+  }}
+  .weather-temp {{
     font-size: clamp(2.15rem, 2.75vw, 2.75rem);
     font-weight: 700;
     line-height: 1.02;
-  }
-  .weather-cond {
+  }}
+  .weather-cond {{
     font-size: 0.92rem;
     color: var(--muted);
     margin-top: 4px;
-  }
-  .weather-chips {
+  }}
+  .weather-chips {{
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 8px;
-  }
-  .w-chip {
+  }}
+  .w-chip {{
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1001,8 +1031,8 @@ def kiosk_view():
     border: 1px solid var(--card-border);
     color: var(--text);
     white-space: nowrap;
-  }
-  .weather-cmp {
+  }}
+  .weather-cmp {{
     display: flex;
     align-items: center;
     gap: 8px;
@@ -1013,26 +1043,26 @@ def kiosk_view():
     border: 1px solid var(--card-border);
     border-radius: 12px;
     padding: 9px 12px;
-  }
+  }}
 
   /* Subtle M3 Weather Animations */
-  @keyframes w-float {
-    0%, 100% { transform: translateX(0); }
-    50% { transform: translateX(3px); }
-  }
-  @keyframes w-rain {
-    0% { transform: translateY(-2px); opacity: 0.25; }
-    50% { opacity: 1; }
-    100% { transform: translateY(3px); opacity: 0.25; }
-  }
-  @keyframes w-pulse {
-    0%, 100% { transform: scale(1); opacity: 0.22; }
-    50% { transform: scale(1.1); opacity: 0.38; }
-  }
-  .w-cloud { animation: w-float 4.5s ease-in-out infinite; }
-  .w-drop { animation: w-rain 1.4s ease-in-out infinite; }
-  .w-drop-2 { animation: w-rain 1.4s ease-in-out 0.45s infinite; }
-  .w-halo { transform-origin: 32px 32px; animation: w-pulse 4s ease-in-out infinite; }
+  @keyframes w-float {{
+    0%, 100% {{ transform: translateX(0); }}
+    50% {{ transform: translateX(3px); }}
+  }}
+  @keyframes w-rain {{
+    0% {{ transform: translateY(-2px); opacity: 0.25; }}
+    50% {{ opacity: 1; }}
+    100% {{ transform: translateY(3px); opacity: 0.25; }}
+  }}
+  @keyframes w-pulse {{
+    0%, 100% {{ transform: scale(1); opacity: 0.22; }}
+    50% {{ transform: scale(1.1); opacity: 0.38; }}
+  }}
+  .w-cloud {{ animation: w-float 4.5s ease-in-out infinite; }}
+  .w-drop {{ animation: w-rain 1.4s ease-in-out infinite; }}
+  .w-drop-2 {{ animation: w-rain 1.4s ease-in-out 0.45s infinite; }}
+  .w-halo {{ transform-origin: 32px 32px; animation: w-pulse 4s ease-in-out infinite; }}
 </style>
 </head>
 <body>
@@ -1072,84 +1102,84 @@ def kiosk_view():
 let lastIndoorTemp = null;
 let lastWeather = null;
 
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => ({
+function esc(s) {{
+  return String(s ?? '').replace(/[&<>"']/g, c => ({{
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  }[c]));
-}
+  }}[c]));
+}}
 
-function applyTheme(theme) {
+function applyTheme(theme) {{
   document.documentElement.setAttribute('data-theme', theme);
   localStorage.setItem('kiosk_theme', theme);
   const btn = document.getElementById('theme-toggle');
   if (btn) btn.textContent = theme === 'dark' ? 'LIGHT' : 'DARK';
-}
+}}
 
-function toggleTheme() {
+function toggleTheme() {{
   const current = document.documentElement.getAttribute('data-theme') || 'dark';
   applyTheme(current === 'dark' ? 'light' : 'dark');
   loadQuotes();
   loadEnv();
   renderWeather();
-}
+}}
 
-(function initTheme() {
+(function initTheme() {{
   const params = new URLSearchParams(window.location.search);
   const saved = params.get('theme') || localStorage.getItem('kiosk_theme') || 'dark';
   applyTheme(saved === 'light' ? 'light' : 'dark');
-})();
+}})();
 
-function updateClock() {
-  const s = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour12: false });
+function updateClock() {{
+  const s = new Date().toLocaleTimeString('en-GB', {{ timeZone: 'Asia/Kolkata', hour12: false }});
   document.getElementById('clock').textContent = s + ' IST';
-}
+}}
 
-function sparkSvg(points, prevClose, color, id) {
+function sparkSvg(points, prevClose, color, id) {{
   if (!points || points.length < 2) return '';
   const w = 320, h = 68, pad = 6;
   const all = prevClose > 0 ? points.concat([prevClose]) : points;
   let min = Math.min(...all), max = Math.max(...all);
-  if (max - min < 1e-6) { max += 1; min -= 1; }
+  if (max - min < 1e-6) {{ max += 1; min -= 1; }}
   const sx = i => pad + (i / (points.length - 1)) * (w - pad * 2);
   const sy = v => h - pad - ((v - min) / (max - min)) * (h - pad * 2);
-  const line = points.map((v, i) => `${i === 0 ? 'M' : 'L'}${sx(i).toFixed(1)},${sy(v).toFixed(1)}`).join(' ');
-  const area = `${line} L${sx(points.length - 1).toFixed(1)},${h} L${sx(0).toFixed(1)},${h} Z`;
+  const line = points.map((v, i) => `${{i === 0 ? 'M' : 'L'}}${{sx(i).toFixed(1)}},${{sy(v).toFixed(1)}}`).join(' ');
+  const area = `${{line}} L${{sx(points.length - 1).toFixed(1)}},${{h}} L${{sx(0).toFixed(1)}},${{h}} Z`;
   const lastX = sx(points.length - 1).toFixed(1);
   const lastY = sy(points[points.length - 1]).toFixed(1);
   const baseLine = prevClose > 0
-    ? `<line x1="${pad}" y1="${sy(prevClose).toFixed(1)}" x2="${w - pad}" y2="${sy(prevClose).toFixed(1)}" stroke="${color}" stroke-opacity="0.32" stroke-dasharray="3 3" stroke-width="1"/>`
+    ? `<line x1="${{pad}}" y1="${{sy(prevClose).toFixed(1)}}" x2="${{w - pad}}" y2="${{sy(prevClose).toFixed(1)}}" stroke="${{color}}" stroke-opacity="0.32" stroke-dasharray="3 3" stroke-width="1"/>`
     : '';
-  return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="100%" preserveAspectRatio="none">
+  return `<svg viewBox="0 0 ${{w}} ${{h}}" width="100%" height="100%" preserveAspectRatio="none">
     <defs>
-      <linearGradient id="g-${id}" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="${color}" stop-opacity="0.18"/>
-        <stop offset="100%" stop-color="${color}" stop-opacity="0.0"/>
+      <linearGradient id="g-${{id}}" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="${{color}}" stop-opacity="0.18"/>
+        <stop offset="100%" stop-color="${{color}}" stop-opacity="0.0"/>
       </linearGradient>
     </defs>
-    ${baseLine}
-    <path d="${area}" fill="url(#g-${id})"/>
-    <path d="${line}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="${lastX}" cy="${lastY}" r="3" fill="${color}"/>
+    ${{baseLine}}
+    <path d="${{area}}" fill="url(#g-${{id}})"/>
+    <path d="${{line}}" fill="none" stroke="${{color}}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="${{lastX}}" cy="${{lastY}}" r="3" fill="${{color}}"/>
   </svg>`;
-}
+}}
 
-function trendGaugeSvg(idx, activeColor) {
+function trendGaugeSvg(idx, activeColor) {{
   const angles = [-68, -22, 22, 68];
   const angle = angles[idx] ?? 68;
   return `<svg viewBox="0 0 120 72" width="136" height="80" style="flex-shrink:0;">
     <path d="M 16 62 A 44 44 0 0 1 104 62" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="10" stroke-linecap="round"/>
-    <path d="M 16 62 A 44 44 0 0 1 32 28" fill="none" stroke="${idx===0?activeColor:'transparent'}" stroke-width="10" stroke-linecap="round"/>
-    <path d="M 36 24 A 44 44 0 0 1 58 18" fill="none" stroke="${idx===1?activeColor:'transparent'}" stroke-width="10" stroke-linecap="round"/>
-    <path d="M 62 18 A 44 44 0 0 1 84 24" fill="none" stroke="${idx===2?activeColor:'transparent'}" stroke-width="10" stroke-linecap="round"/>
-    <path d="M 88 28 A 44 44 0 0 1 104 62" fill="none" stroke="${idx===3?activeColor:'transparent'}" stroke-width="10" stroke-linecap="round"/>
-    <g transform="translate(60,62) rotate(${angle})">
-      <line x1="0" y1="0" x2="0" y2="-35" stroke="${activeColor}" stroke-width="3.6" stroke-linecap="round"/>
-      <circle cx="0" cy="0" r="5.5" fill="${activeColor}"/>
+    <path d="M 16 62 A 44 44 0 0 1 32 28" fill="none" stroke="${{idx===0?activeColor:'transparent'}}" stroke-width="10" stroke-linecap="round"/>
+    <path d="M 36 24 A 44 44 0 0 1 58 18" fill="none" stroke="${{idx===1?activeColor:'transparent'}}" stroke-width="10" stroke-linecap="round"/>
+    <path d="M 62 18 A 44 44 0 0 1 84 24" fill="none" stroke="${{idx===2?activeColor:'transparent'}}" stroke-width="10" stroke-linecap="round"/>
+    <path d="M 88 28 A 44 44 0 0 1 104 62" fill="none" stroke="${{idx===3?activeColor:'transparent'}}" stroke-width="10" stroke-linecap="round"/>
+    <g transform="translate(60,62) rotate(${{angle}})">
+      <line x1="0" y1="0" x2="0" y2="-35" stroke="${{activeColor}}" stroke-width="3.6" stroke-linecap="round"/>
+      <circle cx="0" cy="0" r="5.5" fill="${{activeColor}}"/>
     </g>
   </svg>`;
-}
+}}
 
-function distPipsHtml(count) {
+function distPipsHtml(count) {{
   const cs = getComputedStyle(document.documentElement);
   const cPos = cs.getPropertyValue('--pos').trim();
   const cAmb = cs.getPropertyValue('--amber').trim();
@@ -1157,33 +1187,33 @@ function distPipsHtml(count) {
   const total = 5;
   const filled = Math.min(total, Math.max(0, count || 0));
   let html = '';
-  for (let i = 0; i < total; i++) {
+  for (let i = 0; i < total; i++) {{
     let style = '';
-    if (i < filled) {
+    if (i < filled) {{
       const col = filled <= 1 ? cPos : (filled <= 3 ? cAmb : cNeg);
-      style = `background:${col};border-color:${col};`;
-    }
-    html += `<span class="dist-pip" style="${style}"></span>`;
-  }
+      style = `background:${{col}};border-color:${{col}};`;
+    }}
+    html += `<span class="dist-pip" style="${{style}}"></span>`;
+  }}
   return html;
-}
+}}
 
-function weatherSvg(icon, isDay) {
-  if (icon === 'sun') {
-    if (!isDay) {
+function weatherSvg(icon, isDay) {{
+  if (icon === 'sun') {{
+    if (!isDay) {{
       return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
         <circle class="w-halo" cx="32" cy="32" r="24" fill="#38BDF8"/>
         <path d="M40 13a19 19 0 1 0 10 36 16 16 0 1 1-10-36z" fill="#F59E0B"/>
       </svg>`;
-    }
+    }}
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
       <circle class="w-halo" cx="32" cy="32" r="24" fill="#F59E0B"/>
       <circle cx="32" cy="32" r="15" fill="#F59E0B"/>
     </svg>`;
-  }
-  if (icon === 'rain') {
+  }}
+  if (icon === 'rain') {{
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-      <circle cx="44" cy="19" r="10" fill="${isDay ? '#F59E0B' : '#38BDF8'}" opacity="0.35"/>
+      <circle cx="44" cy="19" r="10" fill="${{isDay ? '#F59E0B' : '#38BDF8'}}" opacity="0.35"/>
       <path d="M24 38h24a8 8 0 0 0 1-16 11 11 0 0 0-21-2A8 8 0 0 0 24 38z" fill="#94A3B8" opacity="0.5"/>
       <path class="w-cloud" d="M16 40h28a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 16 40z" fill="#E8EAED"/>
       <g stroke="#38BDF8" stroke-width="3.2" stroke-linecap="round">
@@ -1192,41 +1222,41 @@ function weatherSvg(icon, isDay) {
         <line class="w-drop" x1="42" y1="46" x2="39" y2="54"/>
       </g>
     </svg>`;
-  }
-  if (icon === 'storm') {
+  }}
+  if (icon === 'storm') {{
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
       <path d="M24 36h24a8 8 0 0 0 1-16 11 11 0 0 0-21-2A8 8 0 0 0 24 36z" fill="#64748B" opacity="0.6"/>
       <path class="w-cloud" d="M16 38h28a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 16 38z" fill="#CBD5E1"/>
       <polygon points="34,38 24,50 31,50 28,60 40,45 33,45" fill="#F59E0B"/>
     </svg>`;
-  }
-  if (icon === 'cloud') {
+  }}
+  if (icon === 'cloud') {{
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
       <path d="M24 36h26a8 8 0 0 0 1-16 11 11 0 0 0-21-2A8 8 0 0 0 24 36z" fill="#94A3B8" opacity="0.55"/>
       <path class="w-cloud" d="M14 46h30a9 9 0 0 0 1-18 13 13 0 0 0-26-3A10 10 0 0 0 14 46z" fill="#E2E8F0"/>
     </svg>`;
-  }
+  }}
   return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-    <circle cx="43" cy="21" r="11" fill="${isDay ? '#F59E0B' : '#38BDF8'}"/>
+    <circle cx="43" cy="21" r="11" fill="${{isDay ? '#F59E0B' : '#38BDF8'}}"/>
     <path class="w-cloud" d="M14 46h30a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 14 46z" fill="#E8EAED"/>
   </svg>`;
-}
+}}
 
-function weatherTint(icon, isDay) {
+function weatherTint(icon, isDay) {{
   if (icon === 'rain' || icon === 'storm') return 'rgba(56, 189, 248, 0.14)';
   if (icon === 'sun') return isDay ? 'rgba(245, 158, 11, 0.14)' : 'rgba(56, 189, 248, 0.16)';
   return 'rgba(148, 163, 184, 0.10)';
-}
+}}
 
-async function loadQuotes() {
-  try {
+async function loadQuotes() {{
+  try {{
     const r = await fetch('/api/quotes');
     const d = await r.json();
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
     const posCol = getComputedStyle(document.documentElement).getPropertyValue('--pos').trim();
     const negCol = getComputedStyle(document.documentElement).getPropertyValue('--neg').trim();
 
-    const stockCards = d.quotes.slice(0, 5).map((q, idx) => {
+    const stockCards = d.quotes.slice(0, 5).map((q, idx) => {{
       const isPos = q.pct_change >= 0;
       const color = isPos ? posCol : negCol;
       const sign = isPos ? '+' : '';
@@ -1236,83 +1266,83 @@ async function loadQuotes() {
       return `<div class="stock-card">
         <div class="stock-top">
           <div>
-            <div class="stock-lbl">${esc(q.label)}</div>
-            <div class="stock-price">${q.valid ? q.price.toFixed(2) : '--.--'}</div>
+            <div class="stock-lbl">${{esc(q.label)}}</div>
+            <div class="stock-price">${{q.valid ? q.price.toFixed(2) : '--.--'}}</div>
           </div>
-          <div class="stock-chg" style="color:${color};">${q.valid ? `${sign}${q.pct_change.toFixed(2)}% (${sign}${q.change.toFixed(2)} pts)` : 'No data'}</div>
+          <div class="stock-chg" style="color:${{color}};">${{q.valid ? `${{sign}}${{q.pct_change.toFixed(2)}}% (${{sign}}${{q.change.toFixed(2)}} pts)` : 'No data'}}</div>
         </div>
-        <div class="spark-wrap">${sparkSvg(q.spark, q.prev_close, color, idx)}</div>
+        <div class="spark-wrap">${{sparkSvg(q.spark, q.prev_close, color, idx)}}</div>
         <div class="range-row">
-          <span>L ${q.valid ? q.day_low.toFixed(0) : '--'}</span>
+          <span>L ${{q.valid ? q.day_low.toFixed(0) : '--'}}</span>
           <div class="range-track">
-            <div class="range-fill" style="width:${pct.toFixed(1)}%;background:${color};"></div>
-            <div class="range-dot" style="left:${pct.toFixed(1)}%;background:${color};"></div>
+            <div class="range-fill" style="width:${{pct.toFixed(1)}}%;background:${{color}};"></div>
+            <div class="range-dot" style="left:${{pct.toFixed(1)}}%;background:${{color}};"></div>
           </div>
-          <span>H ${q.valid ? q.day_high.toFixed(0) : '--'}</span>
+          <span>H ${{q.valid ? q.day_high.toFixed(0) : '--'}}</span>
         </div>
       </div>`;
-    }).join('');
+    }}).join('');
 
-    const t = d.trend || {status: 'Confirmed Uptrend', color: '#22C55E', light_color: '#16A34A', dist_days: 0, note: '', hint: '', idx: 3};
+    const t = d.trend || {{status: 'Confirmed Uptrend', color: '#22C55E', light_color: '#16A34A', dist_days: 0, note: '', hint: '', idx: 3}};
     const tCol = isDark ? t.color : (t.light_color || t.color);
     const pillLabels = ['Correction', 'Rally', 'Under Pressure', 'UPTREND'];
-    const pills = pillLabels.map((lbl, i) => {
+    const pills = pillLabels.map((lbl, i) => {{
       const active = i === t.idx;
-      return `<span class="trend-pill ${active ? 'active' : ''}" style="${active ? `background:${tCol};color:${isDark ? '#0D1F14' : '#FFFFFF'};` : ''}">${lbl}</span>`;
-    }).join('');
+      return `<span class="trend-pill ${{active ? 'active' : ''}}" style="${{active ? `background:${{tCol}};color:${{isDark ? '#0D1F14' : '#FFFFFF'}};` : ''}}">${{lbl}}</span>`;
+    }}).join('');
 
-    const trendCard = `<div class="trend-card" style="border-color:${tCol};background:linear-gradient(135deg, ${tCol}24 0%, var(--card) 72%);">
+    const trendCard = `<div class="trend-card" style="border-color:${{tCol}};background:linear-gradient(135deg, ${{tCol}}24 0%, var(--card) 72%);">
       <div class="trend-top">
         <div>
           <div class="trend-title">MARKET TREND</div>
-          <div class="trend-main" style="color:${tCol};">${esc(t.status)}</div>
-          <div class="dist-label">${t.dist_days} DISTRIBUTION DAY${t.dist_days === 1 ? '' : 'S'}</div>
-          <div class="dist-pips">${distPipsHtml(t.dist_days)}</div>
+          <div class="trend-main" style="color:${{tCol}};">${{esc(t.status)}}</div>
+          <div class="dist-label">${{t.dist_days}} DISTRIBUTION DAY${{t.dist_days === 1 ? '' : 'S'}}</div>
+          <div class="dist-pips">${{distPipsHtml(t.dist_days)}}</div>
         </div>
-        ${trendGaugeSvg(t.idx, tCol)}
+        ${{trendGaugeSvg(t.idx, tCol)}}
       </div>
       <div>
-        <div class="trend-pills">${pills}</div>
-        <div class="trend-note">${esc(t.note || t.hint || '')}</div>
+        <div class="trend-pills">${{pills}}</div>
+        <div class="trend-note">${{esc(t.note || t.hint || '')}}</div>
       </div>
     </div>`;
 
     document.getElementById('stocks').innerHTML = stockCards + trendCard;
-  } catch (e) {}
-}
+  }} catch (e) {{}}
+}}
 
-function clampPct(val, min, max) {
+function clampPct(val, min, max) {{
   return Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100));
-}
+}}
 
-function envStyle(val, rules) {
+function envStyle(val, rules) {{
   for (const r of rules) if (val <= r.max) return r;
   return rules[rules.length - 1];
-}
+}}
 
-async function loadEnv() {
-  try {
+async function loadEnv() {{
+  try {{
     const r = await fetch('/api/env');
     const e = await r.json();
     const statusEl = document.getElementById('env-status');
     const areaEl = document.getElementById('env-area');
 
-    if (!e.valid) {
+    if (!e.valid) {{
       statusEl.innerHTML = `<span class="stale-pill">WAITING FOR MQTT</span>`;
       return;
-    }
+    }}
 
     lastIndoorTemp = e.temp;
     renderWeather();
 
-    if (e.stale) {
-      const ageTxt = e.age_sec >= 60 ? `${Math.floor(e.age_sec / 60)}m ago` : `${e.age_sec}s ago`;
-      statusEl.innerHTML = `<span class="stale-pill">STALE · ${ageTxt}</span>`;
+    if (e.stale) {{
+      const ageTxt = e.age_sec >= 60 ? `${{Math.floor(e.age_sec / 60)}}m ago` : `${{e.age_sec}}s ago`;
+      statusEl.innerHTML = `<span class="stale-pill">STALE · ${{ageTxt}}</span>`;
       areaEl.className = 'env-stale';
-    } else {
+    }} else {{
       statusEl.innerHTML = `<span class="live-pill"><span class="live-dot"></span>LIVE</span>`;
       areaEl.className = '';
-    }
+    }}
 
     const cs = getComputedStyle(document.documentElement);
     const cBlue = cs.getPropertyValue('--blue').trim();
@@ -1321,48 +1351,48 @@ async function loadEnv() {
     const cNeg  = cs.getPropertyValue('--neg').trim();
 
     const t = envStyle(e.temp, [
-      { max: 20, label: 'COOL', color: cBlue },
-      { max: 28, label: 'COMFORT', color: cPos },
-      { max: 33, label: 'WARM', color: cAmb },
-      { max: 999, label: 'HOT', color: cNeg },
+      {{ max: 20, label: 'COOL', color: cBlue }},
+      {{ max: 28, label: 'COMFORT', color: cPos }},
+      {{ max: 33, label: 'WARM', color: cAmb }},
+      {{ max: 999, label: 'HOT', color: cNeg }},
     ]);
     const h = envStyle(e.humidity, [
-      { max: 39.9, label: 'DRY', color: cBlue },
-      { max: 60, label: 'IDEAL', color: cPos },
-      { max: 70, label: 'HUMID', color: cAmb },
-      { max: 999, label: 'HIGH', color: cNeg },
+      {{ max: 39.9, label: 'DRY', color: cBlue }},
+      {{ max: 60, label: 'IDEAL', color: cPos }},
+      {{ max: 70, label: 'HUMID', color: cAmb }},
+      {{ max: 999, label: 'HIGH', color: cNeg }},
     ]);
     const q = envStyle(e.iaq, [
-      { max: 50, label: 'GOOD', color: cPos },
-      { max: 100, label: 'MOD', color: cBlue },
-      { max: 150, label: 'FAIR', color: cAmb },
-      { max: 9999, label: 'POOR', color: cNeg },
+      {{ max: 50, label: 'GOOD', color: cPos }},
+      {{ max: 100, label: 'MOD', color: cBlue }},
+      {{ max: 150, label: 'FAIR', color: cAmb }},
+      {{ max: 9999, label: 'POOR', color: cNeg }},
     ]);
     const c = envStyle(e.eco2, [
-      { max: 800, label: 'FRESH', color: cPos },
-      { max: 1000, label: 'OK', color: cBlue },
-      { max: 1500, label: 'STUFFY', color: cAmb },
-      { max: 99999, label: 'VENTILATE', color: cNeg },
+      {{ max: 800, label: 'FRESH', color: cPos }},
+      {{ max: 1000, label: 'OK', color: cBlue }},
+      {{ max: 1500, label: 'STUFFY', color: cAmb }},
+      {{ max: 99999, label: 'VENTILATE', color: cNeg }},
     ]);
 
     const tDelta = e.temp_delta !== null
-      ? `<span style="color:${e.temp_delta >= 0 ? cNeg : cPos};">${e.temp_delta >= 0 ? '▲ +' : '▼ '}${e.temp_delta.toFixed(1)}°</span> ${esc(e.ref_label)}`
+      ? `<span style="color:${{e.temp_delta >= 0 ? cNeg : cPos}};">${{e.temp_delta >= 0 ? '▲ +' : '▼ '}}${{e.temp_delta.toFixed(1)}}°</span> ${{esc(e.ref_label)}}`
       : 'Indoor sensor';
     const hDelta = e.hum_delta !== null
-      ? `<span style="color:${e.hum_delta >= 0 ? cAmb : cPos};">${e.hum_delta >= 0 ? '▲ +' : '▼ '}${e.hum_delta.toFixed(1)}%</span> ${esc(e.ref_label)}`
+      ? `<span style="color:${{e.hum_delta >= 0 ? cAmb : cPos}};">${{e.hum_delta >= 0 ? '▲ +' : '▼ '}}${{e.hum_delta.toFixed(1)}}%</span> ${{esc(e.ref_label)}}`
       : 'Relative humidity';
 
     areaEl.innerHTML = `
       <div class="env-wide">
         <div class="env-wide-left">
           <span class="env-name">TEMPERATURE</span>
-          <div><span class="env-val">${e.temp.toFixed(1)}</span><span class="env-unit">°C</span></div>
-          <div class="env-foot">${tDelta}</div>
+          <div><span class="env-val">${{e.temp.toFixed(1)}}</span><span class="env-unit">°C</span></div>
+          <div class="env-foot">${{tDelta}}</div>
         </div>
         <div class="env-wide-right">
-          <span class="env-badge" style="color:${t.color};border-color:${t.color}88;background:${t.color}1F;">${t.label}</span>
+          <span class="env-badge" style="color:${{t.color}};border-color:${{t.color}}88;background:${{t.color}}1F;">${{t.label}}</span>
           <div class="gauge-track" style="background:linear-gradient(90deg, #38BDF8, #22C55E, #F59E0B, #F87171);">
-            <div class="gauge-marker" style="left:${clampPct(e.temp, 16, 40)}%;"></div>
+            <div class="gauge-marker" style="left:${{clampPct(e.temp, 16, 40)}}%;"></div>
           </div>
         </div>
       </div>
@@ -1370,13 +1400,13 @@ async function loadEnv() {
       <div class="env-wide">
         <div class="env-wide-left">
           <span class="env-name">HUMIDITY</span>
-          <div><span class="env-val">${e.humidity.toFixed(1)}</span><span class="env-unit">%</span></div>
-          <div class="env-foot">${hDelta}</div>
+          <div><span class="env-val">${{e.humidity.toFixed(1)}}</span><span class="env-unit">%</span></div>
+          <div class="env-foot">${{hDelta}}</div>
         </div>
         <div class="env-wide-right">
-          <span class="env-badge" style="color:${h.color};border-color:${h.color}88;background:${h.color}1F;">${h.label}</span>
+          <span class="env-badge" style="color:${{h.color}};border-color:${{h.color}}88;background:${{h.color}}1F;">${{h.label}}</span>
           <div class="gauge-track" style="background:linear-gradient(90deg, #38BDF8, #22C55E, #F59E0B, #F87171);">
-            <div class="gauge-marker" style="left:${clampPct(e.humidity, 0, 100)}%;"></div>
+            <div class="gauge-marker" style="left:${{clampPct(e.humidity, 0, 100)}}%;"></div>
           </div>
         </div>
       </div>
@@ -1385,81 +1415,81 @@ async function loadEnv() {
         <div class="env-mini">
           <div class="env-wide-top">
             <span class="env-name">IAQ</span>
-            <span class="env-badge" style="color:${q.color};border-color:${q.color}88;background:${q.color}1F;">${q.label}</span>
+            <span class="env-badge" style="color:${{q.color}};border-color:${{q.color}}88;background:${{q.color}}1F;">${{q.label}}</span>
           </div>
-          <div><span class="env-val">${e.iaq}</span><span class="env-unit">idx</span></div>
-          <div class="gauge-track"><div class="gauge-fill" style="width:${Math.max(10, clampPct(e.iaq, 0, 200))}%;background:${q.color};"></div></div>
-          <div class="env-foot">TVOC: ${e.tvoc} ppb · ${q.label === 'GOOD' ? 'Fresh air' : q.label}</div>
+          <div><span class="env-val">${{e.iaq}}</span><span class="env-unit">idx</span></div>
+          <div class="gauge-track"><div class="gauge-fill" style="width:${{Math.max(10, clampPct(e.iaq, 0, 200))}}%;background:${{q.color}};"></div></div>
+          <div class="env-foot">TVOC: ${{e.tvoc}} ppb · ${{q.label === 'GOOD' ? 'Fresh air' : q.label}}</div>
         </div>
 
         <div class="env-mini">
           <div class="env-wide-top">
             <span class="env-name">eCO2</span>
-            <span class="env-badge" style="color:${c.color};border-color:${c.color}88;background:${c.color}1F;">${c.label}</span>
+            <span class="env-badge" style="color:${{c.color}};border-color:${{c.color}}88;background:${{c.color}}1F;">${{c.label}}</span>
           </div>
-          <div><span class="env-val">${e.eco2}</span><span class="env-unit">ppm</span></div>
-          <div class="gauge-track"><div class="gauge-fill" style="width:${Math.max(10, clampPct(e.eco2, 400, 2000))}%;background:${c.color};"></div></div>
-          <div class="env-foot">Ventilation: ${c.label === 'FRESH' ? 'Good' : c.label}</div>
+          <div><span class="env-val">${{e.eco2}}</span><span class="env-unit">ppm</span></div>
+          <div class="gauge-track"><div class="gauge-fill" style="width:${{Math.max(10, clampPct(e.eco2, 400, 2000))}}%;background:${{c.color}};"></div></div>
+          <div class="env-foot">Ventilation: ${{c.label === 'FRESH' ? 'Good' : c.label}}</div>
         </div>
       </div>
     `;
-  } catch (err) {}
-}
+  }} catch (err) {{}}
+}}
 
-function renderWeather() {
+function renderWeather() {{
   const w = lastWeather;
   const el = document.getElementById('weather-card');
-  if (!w || !w.valid) {
+  if (!w || !w.valid) {{
     el.innerHTML = `<div class="weather-hdr"><span>CHENDAMANGALAM WEATHER</span><span>LOADING...</span></div>`;
     return;
-  }
+  }}
 
   const tint = weatherTint(w.icon, w.is_day);
-  el.style.background = `linear-gradient(135deg, ${tint} 0%, var(--card) 70%)`;
+  el.style.background = `linear-gradient(135deg, ${{tint}} 0%, var(--card) 70%)`;
 
   let cmp = 'Live outdoor feed via Open-Meteo';
-  if (lastIndoorTemp !== null) {
+  if (lastIndoorTemp !== null) {{
     const diff = w.temp - lastIndoorTemp;
     const word = diff <= 0 ? 'cooler' : 'warmer';
-    cmp = `Outdoor is ${diff >= 0 ? '+' : ''}${diff.toFixed(1)}°C ${word} than indoor (${lastIndoorTemp.toFixed(1)}°C)`;
-  }
+    cmp = `Outdoor is ${{diff >= 0 ? '+' : ''}}${{diff.toFixed(1)}}°C ${{word}} than indoor (${{lastIndoorTemp.toFixed(1)}}°C)`;
+  }}
 
   const icoCol = getComputedStyle(document.documentElement).getPropertyValue('--blue').trim() || '#38BDF8';
-  const windIco = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${icoCol}" stroke-width="2.2" stroke-linecap="round"><path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2m15.73-8.27A2.5 2.5 0 1 1 19.5 12H2"/></svg>`;
-  const humIco  = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${icoCol}" stroke-width="2.2" stroke-linecap="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>`;
-  const rainIco = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${icoCol}" stroke-width="2.2" stroke-linecap="round"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242M16 14v6M8 14v6M12 16v6"/></svg>`;
+  const windIco = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${{icoCol}}" stroke-width="2.2" stroke-linecap="round"><path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2m15.73-8.27A2.5 2.5 0 1 1 19.5 12H2"/></svg>`;
+  const humIco  = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${{icoCol}}" stroke-width="2.2" stroke-linecap="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>`;
+  const rainIco = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${{icoCol}}" stroke-width="2.2" stroke-linecap="round"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242M16 14v6M8 14v6M12 16v6"/></svg>`;
 
   el.innerHTML = `
     <div class="weather-hdr">
-      <span>${esc(w.location)} WEATHER</span>
-      <span>${esc(w.last_updated)}</span>
+      <span>${{esc(w.location)}} WEATHER</span>
+      <span>${{esc(w.last_updated)}}</span>
     </div>
     <div class="weather-main">
-      ${weatherSvg(w.icon, w.is_day)}
+      ${{weatherSvg(w.icon, w.is_day)}}
       <div>
-        <div class="weather-temp">${w.temp.toFixed(1)} °C</div>
-        <div class="weather-cond">${esc(w.condition)}</div>
+        <div class="weather-temp">${{w.temp.toFixed(1)}} °C</div>
+        <div class="weather-cond">${{esc(w.condition)}}</div>
       </div>
     </div>
     <div class="weather-chips">
-      <span class="w-chip">${windIco} ${w.wind_kmh} km/h · ${esc(w.wind_dir)}</span>
-      <span class="w-chip">${humIco} ${w.humidity}% RH</span>
-      <span class="w-chip">${rainIco} ${w.precip_mm} mm</span>
+      <span class="w-chip">${{windIco}} ${{w.wind_kmh}} km/h · ${{esc(w.wind_dir)}}</span>
+      <span class="w-chip">${{humIco}} ${{w.humidity}}% RH</span>
+      <span class="w-chip">${{rainIco}} ${{w.precip_mm}} mm</span>
     </div>
     <div class="weather-cmp">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${icoCol}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 17 13.5 8.5 8.5 13.5 2 7"/><polyline points="16 17 22 17 22 11"/></svg>
-      <span>${esc(cmp)}</span>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${{icoCol}}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 17 13.5 8.5 8.5 13.5 2 7"/><polyline points="16 17 22 17 22 11"/></svg>
+      <span>${{esc(cmp)}}</span>
     </div>
   `;
-}
+}}
 
-async function loadWeather() {
-  try {
+async function loadWeather() {{
+  try {{
     const r = await fetch('/api/weather');
     lastWeather = await r.json();
     renderWeather();
-  } catch (err) {}
-}
+  }} catch (err) {{}}
+}}
 
 updateClock(); setInterval(updateClock, 1000);
 loadQuotes(); loadEnv(); loadWeather();
@@ -1474,77 +1504,82 @@ setInterval(loadWeather, 60000);
 # ===================== Admin Portal (/admin) =====================
 @app.get("/admin", response_class=HTMLResponse)
 def admin_view():
-    return """<!DOCTYPE html>
+    icon_href = _favicon_href()
+    icon_type = ' type="image/png"' if icon_href.startswith("/static/") else ' type="image/svg+xml"'
+    return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Ticker Board Admin</title>
+<title>Mirage Ticker Board Admin — Configuration</title>
+<link rel="icon"{icon_type} href="{icon_href}">
 <style>
-  :root {
-    --blue: #1A73E8;
-    --bg: #F3F6FA;
+  :root {{
+    --blue: #0284C7;
+    --pos: #16A34A;
+    --neg: #DC2626;
+    --bg: #EEF2F7;
     --card: #FFFFFF;
-    --text: #1F2937;
-    --muted: #5F6368;
-    --border: #D3DBE6;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
+    --text: #0F172A;
+    --muted: #475569;
+    --border: #CBD5E1;
+  }}
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
     font-family: "Google Sans", "Roboto", system-ui, -apple-system, sans-serif;
     background: var(--bg);
     color: var(--text);
     padding-bottom: 40px;
-  }
-  header {
+  }}
+  header {{
     background: var(--blue);
     color: #fff;
     padding: 16px 28px;
     display: flex;
     justify-content: space-between;
     align-items: center;
-  }
-  header a {
+  }}
+  header a {{
     color: #fff;
     text-decoration: none;
     font-size: 0.92rem;
     padding: 6px 14px;
     border: 1px solid rgba(255,255,255,0.45);
     border-radius: 9999px;
-  }
-  .wrap {
+  }}
+  .wrap {{
     max-width: 820px;
     margin: 24px auto;
     padding: 0 20px;
     display: flex;
     flex-direction: column;
     gap: 18px;
-  }
-  .panel {
+  }}
+  .panel {{
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 16px;
     padding: 20px 22px;
-  }
-  h2 {
+  }}
+  h2 {{
     font-size: 0.95rem;
     color: var(--muted);
     letter-spacing: 0.05em;
     margin-bottom: 14px;
-  }
-  .ticker-row {
+  }}
+  .ticker-row {{
     display: grid;
     grid-template-columns: 36px 1.2fr 1fr;
     gap: 10px;
     margin-bottom: 10px;
     align-items: center;
-  }
-  .slot-num {
+  }}
+  .slot-num {{
     font-weight: 700;
     color: var(--muted);
     text-align: center;
-  }
-  input, select {
+  }}
+  input, select {{
     width: 100%;
     padding: 10px 12px;
     border: 1px solid var(--border);
@@ -1552,27 +1587,27 @@ def admin_view():
     font-family: inherit;
     font-size: 0.95rem;
     background: #fff;
-  }
-  .trend-grid {
+  }}
+  .trend-grid {{
     display: grid;
     grid-template-columns: 2fr 1fr;
     gap: 12px;
     margin-bottom: 12px;
-  }
-  label {
+  }}
+  label {{
     display: block;
     font-size: 0.78rem;
     font-weight: 600;
     color: var(--muted);
     margin-bottom: 6px;
-  }
-  .actions {
+  }}
+  .actions {{
     display: flex;
     gap: 12px;
     align-items: center;
     margin-top: 4px;
-  }
-  button {
+  }}
+  button {{
     padding: 10px 20px;
     border: none;
     border-radius: 9999px;
@@ -1580,24 +1615,33 @@ def admin_view():
     font-weight: 600;
     font-size: 0.92rem;
     cursor: pointer;
-  }
-  .btn-primary { background: var(--blue); color: #fff; }
-  .btn-secondary { background: #E5E7EB; color: var(--text); }
-  #msg { font-size: 0.9rem; font-weight: 600; }
-  .status-line {
+  }}
+  .btn-primary {{ background: var(--blue); color: #fff; }}
+  .btn-secondary {{ background: #E2E8F0; color: var(--text); }}
+  #msg {{ font-size: 0.9rem; font-weight: 600; }}
+  .status-line {{
     display: flex;
     justify-content: space-between;
     font-size: 0.86rem;
     color: var(--muted);
     margin-bottom: 8px;
-  }
-  pre {
+  }}
+  pre {{
     background: #F1F5F9;
     padding: 12px;
     border-radius: 10px;
     font-size: 0.84rem;
     overflow-x: auto;
-  }
+  }}
+  footer {{
+    max-width: 820px;
+    margin: 20px auto 0;
+    padding: 0 20px;
+    font-size: 0.78rem;
+    color: var(--muted);
+    text-align: center;
+  }}
+  footer a {{ color: inherit; }}
 </style>
 </head>
 <body>
@@ -1630,13 +1674,13 @@ def admin_view():
     </div>
 
     <div class="actions">
-      <button class="btn-primary" onclick="saveConfig()">Save & Refresh</button>
+      <button class="btn-primary" onclick="saveConfig()">Save &amp; Refresh</button>
       <button class="btn-secondary" onclick="forceRefresh()">Refresh Quotes Only</button>
       <span id="msg"></span>
     </div>
 
     <div class="panel">
-      <h2>SYSTEM STATUS & NICLA ENV</h2>
+      <h2>SYSTEM STATUS &amp; NICLA ENV</h2>
       <div class="status-line">
         <span id="st-mkt">Market: --</span>
         <span id="st-ts">Quotes Updated: --</span>
@@ -1644,88 +1688,91 @@ def admin_view():
       <pre id="env-raw">Loading...</pre>
     </div>
   </div>
+  <footer>
+    <a href="https://www.flaticon.com/free-icons/data-analysis" title="data analysis icons" target="_blank" rel="noopener noreferrer">Data analysis icons created by Magnific - Flaticon</a>
+  </footer>
 <script>
 let currentTickers = [];
 
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => ({
+function esc(s) {{
+  return String(s ?? '').replace(/[&<>"']/g, c => ({{
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  }[c]));
-}
+  }}[c]));
+}}
 
-async function loadConfig() {
+async function loadConfig() {{
   const r = await fetch('/api/admin/config');
   const d = await r.json();
   currentTickers = d.tickers || [];
-  while (currentTickers.length < 5) currentTickers.push({symbol: '', label: ''});
+  while (currentTickers.length < 5) currentTickers.push({{symbol: '', label: ''}});
 
   document.getElementById('ticker-rows').innerHTML = currentTickers.slice(0, 5).map((t, i) => `
     <div class="ticker-row">
-      <div class="slot-num">#${i + 1}</div>
-      <input id="sym-${i}" type="text" value="${esc(t.symbol)}" placeholder="e.g. SEDEMAC.NS">
-      <input id="lbl-${i}" type="text" value="${esc(t.label)}" placeholder="Label">
+      <div class="slot-num">#${{i + 1}}</div>
+      <input id="sym-${{i}}" type="text" value="${{esc(t.symbol)}}" placeholder="e.g. SEDEMAC.NS">
+      <input id="lbl-${{i}}" type="text" value="${{esc(t.label)}}" placeholder="Label">
     </div>
   `).join('');
 
   const sel = document.getElementById('trend-status');
-  sel.innerHTML = d.statuses.map(s => `<option value="${esc(s)}" ${s === d.trend.status ? 'selected' : ''}>${esc(s)}</option>`).join('');
+  sel.innerHTML = d.statuses.map(s => `<option value="${{esc(s)}}" ${{s === d.trend.status ? 'selected' : ''}}>${{esc(s)}}</option>`).join('');
   document.getElementById('trend-dist').value = d.trend.dist_days ?? 0;
   document.getElementById('trend-note').value = d.trend.note || '';
 
   document.getElementById('st-mkt').textContent = 'Market: ' + (d.market_open ? 'LIVE' : 'CLOSED');
   document.getElementById('st-ts').textContent = 'Quotes Updated: ' + (d.last_updated || '--');
-  document.getElementById('env-raw').textContent = JSON.stringify({env: d.env, weather: d.weather}, null, 2);
-}
+  document.getElementById('env-raw').textContent = JSON.stringify({{env: d.env, weather: d.weather}}, null, 2);
+}}
 
-async function saveConfig() {
+async function saveConfig() {{
   const msg = document.getElementById('msg');
-  msg.style.color = '#1A73E8';
+  msg.style.color = '#0284C7';
   msg.textContent = 'Saving...';
 
   const tickers = [];
-  for (let i = 0; i < 5; i++) {
-    const symbol = document.getElementById(`sym-${i}`).value.trim();
-    const label = document.getElementById(`lbl-${i}`).value.trim();
-    if (symbol && label) tickers.push({symbol, label});
-  }
+  for (let i = 0; i < 5; i++) {{
+    const symbol = document.getElementById(`sym-${{i}}`).value.trim();
+    const label = document.getElementById(`lbl-${{i}}`).value.trim();
+    if (symbol && label) tickers.push({{symbol, label}});
+  }}
 
-  const payload = {
+  const payload = {{
     tickers,
-    trend: {
+    trend: {{
       status: document.getElementById('trend-status').value,
       dist_days: parseInt(document.getElementById('trend-dist').value || '0', 10),
       note: document.getElementById('trend-note').value.trim(),
-    }
-  };
+    }}
+  }};
 
-  const r = await fetch('/api/admin/config', {
+  const r = await fetch('/api/admin/config', {{
     method: 'POST',
-    headers: {'Content-Type': 'application/json'},
+    headers: {{'Content-Type': 'application/json'}},
     body: JSON.stringify(payload),
-  });
+  }});
 
-  if (r.ok) {
-    msg.style.color = '#1E6B3A';
+  if (r.ok) {{
+    msg.style.color = '#16A34A';
     msg.textContent = 'Saved & refreshed!';
     loadConfig();
-  } else {
-    const err = await r.json().catch(() => ({}));
-    msg.style.color = '#C5221F';
+  }} else {{
+    const err = await r.json().catch(() => ({{}}));
+    msg.style.color = '#DC2626';
     msg.textContent = err.detail || 'Save failed';
-  }
-}
+  }}
+}}
 
-async function forceRefresh() {
+async function forceRefresh() {{
   const msg = document.getElementById('msg');
-  msg.style.color = '#1A73E8';
+  msg.style.color = '#0284C7';
   msg.textContent = 'Refreshing...';
-  const r = await fetch('/api/admin/refresh', {method: 'POST'});
-  if (r.ok) {
-    msg.style.color = '#1E6B3A';
+  const r = await fetch('/api/admin/refresh', {{method: 'POST'}});
+  if (r.ok) {{
+    msg.style.color = '#16A34A';
     msg.textContent = 'Quotes refreshed!';
     loadConfig();
-  }
-}
+  }}
+}}
 
 loadConfig();
 </script>
