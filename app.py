@@ -49,18 +49,35 @@ DEFAULT_TICKERS: List[Dict[str, str]] = [
     {"symbol": "^BSESN", "label": "SENSEX"},
 ]
 
-TREND_ORDER = [
-    "Market in Correction",
-    "Rally Attempt",
-    "Uptrend Under Pressure",
-    "Confirmed Uptrend",
-]
-
 TREND_META = {
-    "Confirmed Uptrend": {"color": "#22C55E", "bg": "#ECFDF3", "hint": "Best time to buy breakouts", "idx": 3},
-    "Uptrend Under Pressure": {"color": "#F59E0B", "bg": "#FFFBEB", "hint": "Distribution days rising; caution", "idx": 2},
-    "Rally Attempt": {"color": "#3B82F6", "bg": "#EEF2FF", "hint": "Wait for follow-through day", "idx": 1},
-    "Market in Correction": {"color": "#F43F5E", "bg": "#FDF2F8", "hint": "Avoid fresh buys; preserve capital", "idx": 0},
+    "Confirmed Uptrend": {
+        "color": "#81C995",
+        "light_color": "#1E6B3A",
+        "bg": "#ECFDF3",
+        "hint": "Best time to buy breakouts",
+        "idx": 3,
+    },
+    "Uptrend Under Pressure": {
+        "color": "#FDD663",
+        "light_color": "#B06000",
+        "bg": "#FFFBEB",
+        "hint": "Distribution days rising; caution",
+        "idx": 2,
+    },
+    "Rally Attempt": {
+        "color": "#8AB4F8",
+        "light_color": "#1A73E8",
+        "bg": "#EEF2FF",
+        "hint": "Wait for follow-through day",
+        "idx": 1,
+    },
+    "Market in Correction": {
+        "color": "#F28B82",
+        "light_color": "#C5221F",
+        "bg": "#FDF2F8",
+        "hint": "Avoid fresh buys; preserve capital",
+        "idx": 0,
+    },
 }
 
 DEFAULT_TREND: dict = {
@@ -80,8 +97,8 @@ WMO_CODES = {
     51: ("Light Drizzle", "rain"),
     53: ("Drizzle", "rain"),
     55: ("Heavy Drizzle", "rain"),
-    61: ("Light Rain", "rain"),
-    63: ("Rain", "rain"),
+    61: ("Overcast · Light Rain", "rain"),
+    63: ("Overcast · Rain", "rain"),
     65: ("Heavy Rain", "rain"),
     80: ("Rain Showers", "rain"),
     81: ("Mod. Showers", "rain"),
@@ -105,7 +122,6 @@ env_cache: dict = {
     "valid": False,
 }
 last_env_ts: float = 0.0
-# Rolling history for ~1h deltas: tuples of (epoch_ts, temp, humidity)
 env_history: deque = deque(maxlen=720)
 
 weather_cache: dict = {
@@ -113,6 +129,8 @@ weather_cache: dict = {
     "temp": 0.0,
     "humidity": 0,
     "wind_kmh": 0.0,
+    "wind_dir": "--",
+    "precip_mm": 0.0,
     "code": 0,
     "condition": "Loading...",
     "icon": "partly",
@@ -140,6 +158,12 @@ class AdminConfigIn(BaseModel):
 
 
 # ===================== Helpers =====================
+def deg_to_compass(deg: float) -> str:
+    dirs = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+            "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
+    return dirs[int((deg + 11.25) / 22.5) % 16]
+
+
 def is_market_open() -> bool:
     """NSE/BSE regular session: Mon–Fri, 09:15–15:30 IST."""
     now = datetime.now(IST)
@@ -211,7 +235,7 @@ def compute_env_deltas() -> dict:
     }
 
 
-def downsample(points: List[float], target: int = 32) -> List[float]:
+def downsample(points: List[float], target: int = 38) -> List[float]:
     if len(points) <= target:
         return [round(p, 2) for p in points]
     step = (len(points) - 1) / (target - 1)
@@ -244,7 +268,7 @@ async def fetch_one(client: httpx.AsyncClient, symbol: str, label: str) -> dict:
                 .get("close", [])
             )
             closes = [float(c) for c in raw_closes if c is not None]
-            spark = downsample(closes, 34) if closes else []
+            spark = downsample(closes, 38) if closes else []
 
             if closes:
                 day_low = min(day_low, min(closes))
@@ -318,7 +342,8 @@ async def refresh_weather() -> None:
     url = (
         f"https://api.open-meteo.com/v1/forecast"
         f"?latitude={WEATHER_LAT}&longitude={WEATHER_LON}"
-        f"&current=temperature_2m,relative_humidity_2m,is_day,weather_code,wind_speed_10m"
+        f"&current=temperature_2m,relative_humidity_2m,precipitation,is_day,"
+        f"weather_code,wind_speed_10m,wind_direction_10m"
         f"&timezone=Asia%2FKolkata"
     )
     try:
@@ -332,6 +357,8 @@ async def refresh_weather() -> None:
         weather_cache["temp"] = round(float(cur.get("temperature_2m", 0.0)), 1)
         weather_cache["humidity"] = int(round(float(cur.get("relative_humidity_2m", 0))))
         weather_cache["wind_kmh"] = round(float(cur.get("wind_speed_10m", 0.0)), 1)
+        weather_cache["wind_dir"] = deg_to_compass(float(cur.get("wind_direction_10m", 0.0)))
+        weather_cache["precip_mm"] = round(float(cur.get("precipitation", 0.0)), 1)
         weather_cache["code"] = code
         weather_cache["condition"] = condition
         weather_cache["icon"] = icon
@@ -528,127 +555,136 @@ def kiosk_view():
 <title>Ticker Board Kiosk</title>
 <style>
   :root {
-    --pos: #16A34A;
-    --neg: #E11D48;
-    --amber: #D97706;
-    --blue: #2563EB;
-    --bg: #F1F5F9;
-    --panel: #E2E8F0;
+    --pos: #1E6B3A;
+    --neg: #C5221F;
+    --amber: #B06000;
+    --blue: #1A73E8;
+    --bg: #F3F6FA;
+    --panel: #E9EEF6;
     --card: #FFFFFF;
-    --card-border: #CBD5E1;
-    --track: #E2E8F0;
-    --text: #0F172A;
-    --muted: #64748B;
-    --btn-bg: rgba(15, 23, 42, 0.06);
+    --card-border: #D3DBE6;
+    --chip-bg: #EEF2F7;
+    --track: #DFE5EE;
+    --text: #1F2937;
+    --muted: #5F6368;
+    --btn-bg: rgba(31, 41, 55, 0.06);
   }
   [data-theme="dark"] {
-    --pos: #22C55E;
-    --neg: #F43F5E;
-    --amber: #F59E0B;
-    --blue: #3B82F6;
-    --bg: #0D131D;
-    --panel: #141C28;
-    --card: #192231;
-    --card-border: #283448;
-    --track: #283448;
-    --text: #F1F5F9;
-    --muted: #8FA0B8;
+    --pos: #81C995;
+    --neg: #F28B82;
+    --amber: #FDD663;
+    --blue: #8AB4F8;
+    --bg: #111318;
+    --panel: #191E26;
+    --card: #202731;
+    --card-border: #323C4A;
+    --chip-bg: #29323F;
+    --track: #323C4A;
+    --text: #E8EAED;
+    --muted: #9AA0A6;
     --btn-bg: rgba(255, 255, 255, 0.08);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
-    font-family: "Intel One Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: "Google Sans", "Roboto", system-ui, -apple-system, sans-serif;
+    font-variant-numeric: tabular-nums;
     background: var(--bg);
     color: var(--text);
     height: 100vh;
-    padding: 18px;
+    padding: 16px;
     overflow: hidden;
     cursor: none;
   }
   .board {
     height: 100%;
     display: grid;
-    grid-template-columns: 1.48fr 1fr;
-    gap: 18px;
+    grid-template-columns: 1.85fr 1fr;
+    gap: 16px;
   }
   .panel {
     background: var(--panel);
     border: 1px solid var(--card-border);
-    border-radius: 14px;
-    padding: 18px 20px;
+    border-radius: 20px;
+    padding: 16px 18px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 12px;
     min-height: 0;
   }
   .panel-hdr {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    font-size: 1rem;
-    font-weight: 700;
+    font-size: 0.92rem;
+    font-weight: 600;
     color: var(--muted);
     letter-spacing: 0.06em;
-    height: 28px;
+    height: 26px;
+  }
+  .hdr-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
   }
   .hdr-right {
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: 12px;
   }
   .clock {
-    font-size: 1rem;
+    font-size: 0.92rem;
     color: var(--text);
-    font-weight: 600;
+    font-weight: 500;
   }
   .theme-btn {
     background: var(--btn-bg);
     color: var(--text);
     border: 1px solid var(--card-border);
-    border-radius: 6px;
+    border-radius: 9999px;
     padding: 3px 10px;
     font-family: inherit;
-    font-size: 0.72rem;
-    font-weight: 700;
+    font-size: 0.7rem;
+    font-weight: 600;
     cursor: pointer;
   }
   .live-pill {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 0.85rem;
-    font-weight: 700;
+    font-size: 0.8rem;
+    font-weight: 600;
     color: var(--pos);
   }
   .live-dot {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
+    width: 8px;
+    height: 8px;
+    border-radius: 9999px;
     background: var(--pos);
   }
   .stale-pill {
-    background: rgba(245, 158, 11, 0.16);
+    background: rgba(253, 214, 99, 0.16);
     color: var(--amber);
-    border: 1px solid rgba(245, 158, 11, 0.45);
-    border-radius: 6px;
-    padding: 3px 8px;
-    font-size: 0.75rem;
-    font-weight: 700;
+    border: 1px solid rgba(253, 214, 99, 0.45);
+    border-radius: 9999px;
+    padding: 3px 10px;
+    font-size: 0.72rem;
+    font-weight: 600;
   }
-  /* Left Panel: 2x3 Stock & Trend Grid */
+
+  /* ===== Left Panel: 65% Width 2x3 Grid ===== */
   .stocks-grid {
     flex: 1;
     display: grid;
     grid-template-columns: repeat(2, 1fr);
     grid-template-rows: repeat(3, 1fr);
-    gap: 14px;
+    gap: 12px;
     min-height: 0;
   }
   .stock-card {
     background: var(--card);
     border: 1px solid var(--card-border);
-    border-radius: 12px;
-    padding: 16px 18px 14px;
+    border-radius: 16px;
+    padding: 14px 18px 12px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -657,50 +693,45 @@ def kiosk_view():
   .stock-top {
     display: flex;
     justify-content: space-between;
-    align-items: center;
-    gap: 10px;
-    flex: 1;
-  }
-  .stock-meta {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
+    align-items: flex-end;
+    gap: 8px;
   }
   .stock-lbl {
-    font-size: 0.95rem;
-    font-weight: 700;
+    font-size: 0.88rem;
+    font-weight: 600;
     color: var(--muted);
     letter-spacing: 0.04em;
   }
   .stock-price {
-    font-size: clamp(1.7rem, 2.35vw, 2.35rem);
+    font-size: clamp(1.75rem, 2.35vw, 2.3rem);
     font-weight: 700;
     color: var(--text);
     line-height: 1.05;
+    margin-top: 2px;
   }
   .stock-chg {
     font-size: 0.88rem;
     font-weight: 600;
+    text-align: right;
+    white-space: nowrap;
   }
   .spark-wrap {
-    width: 44%;
-    height: 68px;
-    flex-shrink: 0;
+    flex: 1;
+    min-height: 44px;
+    margin: 6px 0 4px;
   }
   .range-row {
     display: flex;
     align-items: center;
-    gap: 8px;
-    font-size: 0.78rem;
+    gap: 10px;
+    font-size: 0.76rem;
     color: var(--muted);
-    margin-top: 8px;
   }
   .range-track {
     flex: 1;
     height: 4px;
     background: var(--track);
-    border-radius: 99px;
+    border-radius: 9999px;
     position: relative;
   }
   .range-fill {
@@ -708,7 +739,7 @@ def kiosk_view():
     left: 0;
     top: 0;
     height: 100%;
-    border-radius: 99px;
+    border-radius: 9999px;
   }
   .range-dot {
     position: absolute;
@@ -716,15 +747,16 @@ def kiosk_view():
     transform: translate(-50%, -50%);
     width: 11px;
     height: 11px;
-    border-radius: 50%;
+    border-radius: 9999px;
     border: 2px solid var(--card);
   }
-  /* Market Trend Card */
+
+  /* Market Trend Hero Card */
   .trend-card {
     background: var(--card);
     border: 1.5px solid var(--pos);
-    border-radius: 12px;
-    padding: 15px 18px 13px;
+    border-radius: 16px;
+    padding: 14px 18px 12px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -734,202 +766,239 @@ def kiosk_view():
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
   }
   .trend-title {
-    font-size: 0.82rem;
-    font-weight: 700;
+    font-size: 0.78rem;
+    font-weight: 600;
     color: var(--muted);
     letter-spacing: 0.05em;
   }
   .trend-main {
-    font-size: clamp(1.2rem, 1.65vw, 1.55rem);
+    font-size: clamp(1.25rem, 1.6vw, 1.55rem);
     font-weight: 700;
     line-height: 1.15;
-    margin-top: 4px;
+    margin-top: 2px;
   }
-  .dist-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 8px;
+  .dist-label {
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: var(--muted);
+    letter-spacing: 0.04em;
+    margin-top: 6px;
   }
   .dist-pips {
-    display: inline-flex;
-    gap: 4px;
+    display: flex;
+    gap: 5px;
     align-items: center;
+    margin-top: 4px;
   }
   .dist-pip {
     width: 8px;
     height: 8px;
-    border-radius: 50%;
+    border-radius: 9999px;
     background: var(--track);
   }
-  .dist-txt {
-    font-size: 0.72rem;
-    color: var(--muted);
-    letter-spacing: 0.03em;
-  }
-  .trend-segs {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 6px;
-    margin-top: 8px;
-  }
-  .trend-seg {
+  .trend-pills {
     display: flex;
-    flex-direction: column;
-    gap: 5px;
-    font-size: 0.66rem;
+    gap: 6px;
+    flex-wrap: nowrap;
+    margin-top: 6px;
+  }
+  .trend-pill {
+    font-size: 0.68rem;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 9999px;
+    background: var(--chip-bg);
     color: var(--muted);
-    text-align: center;
+    white-space: nowrap;
   }
-  .trend-bar {
-    height: 6px;
-    border-radius: 99px;
-    background: var(--track);
-  }
-  .trend-seg.active {
-    color: var(--text);
+  .trend-pill.active {
+    color: #0D1F14;
     font-weight: 700;
   }
   .trend-note {
     font-size: 0.75rem;
     color: var(--muted);
-    margin-top: 5px;
+    margin-top: 6px;
   }
-  /* Right Panel: 2x2 Env Grid + Full-width Weather Card */
-  .env-grid {
-    flex: 2.05;
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    grid-template-rows: repeat(2, 1fr);
-    gap: 14px;
+
+  /* ===== Right Panel: 35% Width Env Stack ===== */
+  .env-stack {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
     min-height: 0;
   }
-  .env-card {
+  .env-wide {
+    flex: 0.92;
     background: var(--card);
     border: 1px solid var(--card-border);
-    border-radius: 12px;
-    padding: 16px 18px;
+    border-radius: 16px;
+    padding: 12px 16px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
     min-height: 0;
   }
-  .env-top {
+  .env-wide-top {
     display: flex;
     justify-content: space-between;
     align-items: center;
   }
+  .env-wide-body {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 14px;
+  }
   .env-name {
-    font-size: 0.85rem;
-    font-weight: 700;
+    font-size: 0.78rem;
+    font-weight: 600;
     color: var(--muted);
     letter-spacing: 0.04em;
   }
   .env-badge {
-    font-size: 0.72rem;
+    font-size: 0.68rem;
     font-weight: 700;
-    padding: 3px 8px;
-    border-radius: 6px;
+    padding: 3px 10px;
+    border-radius: 9999px;
     border: 1px solid;
   }
-  .env-value-row {
-    display: flex;
-    align-items: baseline;
-    gap: 5px;
-  }
   .env-val {
-    font-size: clamp(1.85rem, 2.5vw, 2.4rem);
+    font-size: clamp(1.55rem, 2.05vw, 2rem);
     font-weight: 700;
     line-height: 1.05;
   }
   .env-unit {
-    font-size: 1rem;
+    font-size: 0.92rem;
     color: var(--muted);
+    margin-left: 3px;
   }
   .gauge-track {
-    height: 7px;
-    border-radius: 99px;
+    flex: 1;
+    height: 8px;
+    border-radius: 9999px;
     background: var(--track);
     position: relative;
-    overflow: hidden;
-  }
-  .gauge-fill {
-    height: 100%;
-    border-radius: 99px;
   }
   .gauge-marker {
     position: absolute;
     top: 50%;
     transform: translate(-50%, -50%);
-    width: 4px;
-    height: 13px;
-    border-radius: 2px;
+    width: 6px;
+    height: 16px;
+    border-radius: 3px;
     background: var(--text);
+    box-shadow: 0 0 0 2px var(--card);
   }
   .env-foot {
-    font-size: 0.78rem;
+    font-size: 0.74rem;
     color: var(--muted);
+  }
+  .env-pair {
+    flex: 0.92;
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+    min-height: 0;
+  }
+  .env-mini {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 16px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: 0;
   }
   .env-stale {
     opacity: 0.55;
     filter: grayscale(0.35);
   }
+
+  /* Material 3 Weather Card */
   .weather-card {
-    flex: 1;
+    flex: 1.55;
     background: var(--card);
     border: 1px solid var(--card-border);
-    border-radius: 12px;
-    padding: 16px 20px;
+    border-radius: 16px;
+    padding: 14px 16px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
     min-height: 0;
   }
   .weather-hdr {
-    font-size: 0.85rem;
-    font-weight: 700;
+    font-size: 0.78rem;
+    font-weight: 600;
     color: var(--muted);
-    letter-spacing: 0.05em;
+    letter-spacing: 0.04em;
     display: flex;
     justify-content: space-between;
   }
-  .weather-body {
+  .weather-main {
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 14px;
   }
   .weather-icon {
-    width: 62px;
-    height: 62px;
+    width: 58px;
+    height: 58px;
     flex-shrink: 0;
   }
   .weather-temp {
-    font-size: clamp(1.9rem, 2.5vw, 2.5rem);
+    font-size: clamp(1.85rem, 2.35vw, 2.3rem);
     font-weight: 700;
     line-height: 1.05;
   }
-  .weather-details {
+  .weather-cond {
     font-size: 0.84rem;
     color: var(--muted);
-    margin-top: 4px;
+    margin-top: 2px;
   }
-  .weather-compare {
-    font-size: 0.82rem;
-    color: var(--muted);
-    border-top: 1px solid var(--card-border);
-    padding-top: 8px;
+  .weather-chips {
+    display: flex;
+    gap: 8px;
+    flex-wrap: nowrap;
+  }
+  .w-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.72rem;
+    font-weight: 500;
+    padding: 4px 10px;
+    border-radius: 9999px;
+    background: var(--chip-bg);
+    color: var(--text);
+    white-space: nowrap;
+  }
+  .weather-cmp {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.76rem;
+    font-weight: 500;
+    color: var(--text);
+    background: var(--chip-bg);
+    border-radius: 12px;
+    padding: 8px 12px;
   }
 </style>
 </head>
 <body>
   <div class="board">
-    <!-- Left Panel: Markets -->
+    <!-- Left Panel: Markets (65%) -->
     <section class="panel">
       <div class="panel-hdr">
-        <span>MARKETS</span>
+        <span class="hdr-title">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
+          <span>MARKETS</span>
+        </span>
         <div class="hdr-right">
           <button id="theme-toggle" class="theme-btn" onclick="toggleTheme()">LIGHT</button>
           <span id="clock" class="clock">--:--:-- IST</span>
@@ -938,14 +1007,19 @@ def kiosk_view():
       <div id="stocks" class="stocks-grid"></div>
     </section>
 
-    <!-- Right Panel: Nicla Sense Env + Weather -->
+    <!-- Right Panel: Nicla Sense Env + Weather (35%) -->
     <section class="panel">
       <div class="panel-hdr">
-        <span>NICLA SENSE ENV</span>
+        <span class="hdr-title">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></svg>
+          <span>NICLA SENSE ENV</span>
+        </span>
         <span id="env-status"></span>
       </div>
-      <div id="env-grid" class="env-grid"></div>
-      <div id="weather-card" class="weather-card"></div>
+      <div class="env-stack">
+        <div id="env-area" style="display:flex;flex-direction:column;gap:12px;flex:2.76;min-height:0;"></div>
+        <div id="weather-card" class="weather-card"></div>
+      </div>
     </section>
   </div>
 
@@ -979,50 +1053,59 @@ function updateClock() {
   document.getElementById('clock').textContent = s + ' IST';
 }
 
-function sparkSvg(points, prevClose, color) {
+function sparkSvg(points, prevClose, color, id) {
   if (!points || points.length < 2) return '';
-  const w = 140, h = 64, pad = 6;
+  const w = 320, h = 68, pad = 6;
   const all = prevClose > 0 ? points.concat([prevClose]) : points;
   let min = Math.min(...all), max = Math.max(...all);
   if (max - min < 1e-6) { max += 1; min -= 1; }
   const sx = i => pad + (i / (points.length - 1)) * (w - pad * 2);
   const sy = v => h - pad - ((v - min) / (max - min)) * (h - pad * 2);
-  const d = points.map((v, i) => `${i === 0 ? 'M' : 'L'}${sx(i).toFixed(1)},${sy(v).toFixed(1)}`).join(' ');
+  const line = points.map((v, i) => `${i === 0 ? 'M' : 'L'}${sx(i).toFixed(1)},${sy(v).toFixed(1)}`).join(' ');
+  const area = `${line} L${sx(points.length - 1).toFixed(1)},${h} L${sx(0).toFixed(1)},${h} Z`;
   const lastX = sx(points.length - 1).toFixed(1);
   const lastY = sy(points[points.length - 1]).toFixed(1);
   const baseLine = prevClose > 0
-    ? `<line x1="${pad}" y1="${sy(prevClose).toFixed(1)}" x2="${w - pad}" y2="${sy(prevClose).toFixed(1)}" stroke="${color}" stroke-opacity="0.35" stroke-dasharray="3 3" stroke-width="1.2"/>`
+    ? `<line x1="${pad}" y1="${sy(prevClose).toFixed(1)}" x2="${w - pad}" y2="${sy(prevClose).toFixed(1)}" stroke="${color}" stroke-opacity="0.35" stroke-dasharray="4 4" stroke-width="1.3"/>`
     : '';
   return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="100%" preserveAspectRatio="none">
+    <defs>
+      <linearGradient id="g-${id}" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="${color}" stop-opacity="0.22"/>
+        <stop offset="100%" stop-color="${color}" stop-opacity="0.0"/>
+      </linearGradient>
+    </defs>
     ${baseLine}
-    <path d="${d}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="${lastX}" cy="${lastY}" r="3.5" fill="${color}"/>
+    <path d="${area}" fill="url(#g-${id})"/>
+    <path d="${line}" fill="none" stroke="${color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="${lastX}" cy="${lastY}" r="4" fill="${color}"/>
   </svg>`;
 }
 
 function trendGaugeSvg(idx, activeColor) {
   const angles = [-68, -22, 22, 68];
   const angle = angles[idx] ?? 68;
-  return `<svg viewBox="0 0 120 72" width="118" height="70" style="flex-shrink:0;">
-    <path d="M 16 62 A 44 44 0 0 1 32 28" fill="none" stroke="#F43F5E" stroke-width="8" stroke-linecap="round" opacity="${idx===0?1:0.22}"/>
-    <path d="M 36 24 A 44 44 0 0 1 58 18" fill="none" stroke="#3B82F6" stroke-width="8" stroke-linecap="round" opacity="${idx===1?1:0.22}"/>
-    <path d="M 62 18 A 44 44 0 0 1 84 24" fill="none" stroke="#F59E0B" stroke-width="8" stroke-linecap="round" opacity="${idx===2?1:0.22}"/>
-    <path d="M 88 28 A 44 44 0 0 1 104 62" fill="none" stroke="#22C55E" stroke-width="8" stroke-linecap="round" opacity="${idx===3?1:0.22}"/>
+  return `<svg viewBox="0 0 120 72" width="112" height="66" style="flex-shrink:0;">
+    <path d="M 16 62 A 44 44 0 0 1 104 62" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="10" stroke-linecap="round"/>
+    <path d="M 16 62 A 44 44 0 0 1 32 28" fill="none" stroke="${idx===0?activeColor:'transparent'}" stroke-width="10" stroke-linecap="round"/>
+    <path d="M 36 24 A 44 44 0 0 1 58 18" fill="none" stroke="${idx===1?activeColor:'transparent'}" stroke-width="10" stroke-linecap="round"/>
+    <path d="M 62 18 A 44 44 0 0 1 84 24" fill="none" stroke="${idx===2?activeColor:'transparent'}" stroke-width="10" stroke-linecap="round"/>
+    <path d="M 88 28 A 44 44 0 0 1 104 62" fill="none" stroke="${idx===3?activeColor:'transparent'}" stroke-width="10" stroke-linecap="round"/>
     <g transform="translate(60,62) rotate(${angle})">
-      <line x1="0" y1="0" x2="0" y2="-36" stroke="${activeColor}" stroke-width="3.5" stroke-linecap="round"/>
+      <line x1="0" y1="0" x2="0" y2="-34" stroke="${activeColor}" stroke-width="3.5" stroke-linecap="round"/>
       <circle cx="0" cy="0" r="5" fill="${activeColor}"/>
     </g>
   </svg>`;
 }
 
 function distPipsHtml(count) {
-  const total = 8;
+  const total = 5;
   const filled = Math.min(total, Math.max(0, count || 0));
   let html = '';
   for (let i = 0; i < total; i++) {
     let style = '';
     if (i < filled) {
-      const col = filled <= 2 ? '#22C55E' : (filled <= 4 ? '#F59E0B' : '#F43F5E');
+      const col = filled <= 1 ? '#81C995' : (filled <= 3 ? '#FDD663' : '#F28B82');
       style = `background:${col};`;
     }
     html += `<span class="dist-pip" style="${style}"></span>`;
@@ -1034,41 +1117,37 @@ function weatherSvg(icon, isDay) {
   if (icon === 'sun') {
     if (!isDay) {
       return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-        <path d="M40 16a18 18 0 1 0 10 32 16 16 0 1 1-10-32z" fill="#93C5FD" stroke="#3B82F6" stroke-width="2.5"/>
+        <path d="M40 14a18 18 0 1 0 10 34 15 15 0 1 1-10-34z" fill="#FDD663"/>
       </svg>`;
     }
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-      <circle cx="32" cy="32" r="13" fill="#FBBF24"/>
-      <g stroke="#F59E0B" stroke-width="3" stroke-linecap="round">
-        <line x1="32" y1="8" x2="32" y2="14"/><line x1="32" y1="50" x2="32" y2="56"/>
-        <line x1="8" y1="32" x2="14" y2="32"/><line x1="50" y1="32" x2="56" y2="32"/>
-        <line x1="15" y1="15" x2="19" y2="19"/><line x1="45" y1="45" x2="49" y2="49"/>
-        <line x1="49" y1="15" x2="45" y2="19"/><line x1="19" y1="45" x2="15" y2="49"/>
-      </g>
+      <circle cx="32" cy="32" r="15" fill="#FDD663"/>
+      <circle cx="32" cy="32" r="21" fill="#FDD663" opacity="0.2"/>
     </svg>`;
   }
   if (icon === 'rain') {
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-      <path d="M18 38h28a10 10 0 0 0 1-20 14 14 0 0 0-27-3A11 11 0 0 0 18 38z" fill="#94A3B8"/>
-      <g stroke="#3B82F6" stroke-width="3" stroke-linecap="round">
-        <line x1="22" y1="44" x2="19" y2="52"/><line x1="32" y1="44" x2="29" y2="52"/><line x1="42" y1="44" x2="39" y2="52"/>
+      <circle cx="24" cy="24" r="11" fill="${isDay ? '#FDD663' : '#8AB4F8'}" opacity="0.25"/>
+      <path d="M18 39h28a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 18 39z" fill="#E8EAED"/>
+      <g stroke="#8AB4F8" stroke-width="3.2" stroke-linecap="round">
+        <line x1="23" y1="45" x2="20" y2="52"/><line x1="33" y1="45" x2="30" y2="52"/><line x1="43" y1="45" x2="40" y2="52"/>
       </g>
     </svg>`;
   }
   if (icon === 'storm') {
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-      <path d="M18 36h28a10 10 0 0 0 1-20 14 14 0 0 0-27-3A11 11 0 0 0 18 36z" fill="#64748B"/>
-      <polygon points="34,37 24,50 31,50 28,60 40,45 33,45" fill="#FBBF24"/>
+      <path d="M18 37h28a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 18 37z" fill="#CBD5E1"/>
+      <polygon points="34,37 24,49 31,49 28,59 40,44 33,44" fill="#FDD663"/>
     </svg>`;
   }
   if (icon === 'cloud') {
     return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-      <path d="M18 44h28a10 10 0 0 0 1-20 14 14 0 0 0-27-3A11 11 0 0 0 18 44z" fill="#CBD5E1"/>
+      <path d="M18 44h28a9 9 0 0 0 1-18 13 13 0 0 0-25-3A10 10 0 0 0 18 44z" fill="#CBD5E1"/>
     </svg>`;
   }
   return `<svg class="weather-icon" viewBox="0 0 64 64" fill="none">
-    <circle cx="24" cy="24" r="10" fill="${isDay ? '#FBBF24' : '#93C5FD'}"/>
-    <path d="M22 44h24a9 9 0 0 0 1-18 12 12 0 0 0-23-2A9 9 0 0 0 22 44z" fill="#CBD5E1"/>
+    <circle cx="42" cy="22" r="10" fill="${isDay ? '#FDD663' : '#8AB4F8'}"/>
+    <path d="M16 44h28a9 9 0 0 0 1-18 12 12 0 0 0-23-2A9 9 0 0 0 16 44z" fill="#E8EAED"/>
   </svg>`;
 }
 
@@ -1076,10 +1155,11 @@ async function loadQuotes() {
   try {
     const r = await fetch('/api/quotes');
     const d = await r.json();
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
     const posCol = getComputedStyle(document.documentElement).getPropertyValue('--pos').trim();
     const negCol = getComputedStyle(document.documentElement).getPropertyValue('--neg').trim();
 
-    const stockCards = d.quotes.slice(0, 5).map((q) => {
+    const stockCards = d.quotes.slice(0, 5).map((q, idx) => {
       const isPos = q.pct_change >= 0;
       const color = isPos ? posCol : negCol;
       const sign = isPos ? '+' : '';
@@ -1087,13 +1167,13 @@ async function loadQuotes() {
       const pct = Math.max(0, Math.min(100, ((q.price - (q.day_low || q.price)) / span) * 100));
       return `<div class="stock-card">
         <div class="stock-top">
-          <div class="stock-meta">
-            <span class="stock-lbl">${q.label}</span>
-            <span class="stock-price">${q.valid ? q.price.toFixed(2) : '--.--'}</span>
-            <span class="stock-chg" style="color:${color};">${q.valid ? `${sign}${q.pct_change.toFixed(2)}% (${sign}${q.change.toFixed(2)} pts)` : 'No data'}</span>
+          <div>
+            <div class="stock-lbl">${q.label}</div>
+            <div class="stock-price">${q.valid ? q.price.toFixed(2) : '--.--'}</div>
           </div>
-          <div class="spark-wrap">${sparkSvg(q.spark, q.prev_close, color)}</div>
+          <div class="stock-chg" style="color:${color};">${q.valid ? `${sign}${q.pct_change.toFixed(2)}% (${sign}${q.change.toFixed(2)} pts)` : 'No data'}</div>
         </div>
+        <div class="spark-wrap">${sparkSvg(q.spark, q.prev_close, color, idx)}</div>
         <div class="range-row">
           <span>L ${q.valid ? q.day_low.toFixed(0) : '--'}</span>
           <div class="range-track">
@@ -1105,30 +1185,26 @@ async function loadQuotes() {
       </div>`;
     }).join('');
 
-    const t = d.trend || {status: 'Confirmed Uptrend', color: '#22C55E', dist_days: 0, note: '', hint: '', idx: 3};
-    const labels = ['Correction', 'Rally', 'Under Pressure', 'UPTREND'];
-    const segs = labels.map((lbl, i) => {
+    const t = d.trend || {status: 'Confirmed Uptrend', color: '#81C995', light_color: '#1E6B3A', dist_days: 0, note: '', hint: '', idx: 3};
+    const tCol = isDark ? t.color : (t.light_color || t.color);
+    const pillLabels = ['Correction', 'Rally', 'Under Pressure', 'UPTREND'];
+    const pills = pillLabels.map((lbl, i) => {
       const active = i === t.idx;
-      return `<div class="trend-seg ${active ? 'active' : ''}">
-        <div class="trend-bar" style="${active ? `background:${t.color};` : ''}"></div>
-        <span>${lbl}</span>
-      </div>`;
+      return `<span class="trend-pill ${active ? 'active' : ''}" style="${active ? `background:${tCol};color:${isDark ? '#0D1F14' : '#FFFFFF'};` : ''}">${lbl}</span>`;
     }).join('');
 
-    const trendCard = `<div class="trend-card" style="border-color:${t.color};background:linear-gradient(135deg, ${t.color}22 0%, var(--card) 68%);">
+    const trendCard = `<div class="trend-card" style="border-color:${tCol};background:linear-gradient(135deg, ${tCol}24 0%, var(--card) 72%);">
       <div class="trend-top">
         <div>
           <div class="trend-title">MARKET TREND</div>
-          <div class="trend-main" style="color:${t.color};">${t.status}</div>
-          <div class="dist-row">
-            <div class="dist-pips">${distPipsHtml(t.dist_days)}</div>
-            <span class="dist-txt">${t.dist_days} DIST DAY${t.dist_days === 1 ? '' : 'S'}</span>
-          </div>
+          <div class="trend-main" style="color:${tCol};">${t.status}</div>
+          <div class="dist-label">${t.dist_days} DISTRIBUTION DAY${t.dist_days === 1 ? '' : 'S'}</div>
+          <div class="dist-pips">${distPipsHtml(t.dist_days)}</div>
         </div>
-        ${trendGaugeSvg(t.idx, t.color)}
+        ${trendGaugeSvg(t.idx, tCol)}
       </div>
       <div>
-        <div class="trend-segs">${segs}</div>
+        <div class="trend-pills">${pills}</div>
         <div class="trend-note">${t.note || t.hint || ''}</div>
       </div>
     </div>`;
@@ -1151,7 +1227,7 @@ async function loadEnv() {
     const r = await fetch('/api/env');
     const e = await r.json();
     const statusEl = document.getElementById('env-status');
-    const gridEl = document.getElementById('env-grid');
+    const areaEl = document.getElementById('env-area');
 
     if (!e.valid) {
       statusEl.innerHTML = `<span class="stale-pill">WAITING FOR MQTT</span>`;
@@ -1164,85 +1240,91 @@ async function loadEnv() {
     if (e.stale) {
       const ageTxt = e.age_sec >= 60 ? `${Math.floor(e.age_sec / 60)}m ago` : `${e.age_sec}s ago`;
       statusEl.innerHTML = `<span class="stale-pill">STALE · ${ageTxt}</span>`;
-      gridEl.className = 'env-grid env-stale';
+      areaEl.className = 'env-stale';
     } else {
       statusEl.innerHTML = `<span class="live-pill"><span class="live-dot"></span>LIVE</span>`;
-      gridEl.className = 'env-grid';
+      areaEl.className = '';
     }
 
     const t = envStyle(e.temp, [
-      { max: 20, label: 'COOL', color: '#3B82F6' },
-      { max: 28, label: 'COMFORT', color: '#22C55E' },
-      { max: 33, label: 'WARM', color: '#F59E0B' },
-      { max: 999, label: 'HOT', color: '#F43F5E' },
+      { max: 20, label: 'COOL', color: '#8AB4F8' },
+      { max: 28, label: 'COMFORT', color: '#81C995' },
+      { max: 33, label: 'WARM', color: '#FDD663' },
+      { max: 999, label: 'HOT', color: '#F28B82' },
     ]);
     const h = envStyle(e.humidity, [
-      { max: 39.9, label: 'DRY', color: '#3B82F6' },
-      { max: 60, label: 'IDEAL', color: '#22C55E' },
-      { max: 70, label: 'HUMID', color: '#F59E0B' },
-      { max: 999, label: 'HIGH', color: '#F43F5E' },
+      { max: 39.9, label: 'DRY', color: '#8AB4F8' },
+      { max: 60, label: 'IDEAL', color: '#81C995' },
+      { max: 70, label: 'HUMID', color: '#FDD663' },
+      { max: 999, label: 'HIGH', color: '#F28B82' },
     ]);
     const q = envStyle(e.iaq, [
-      { max: 50, label: 'GOOD', color: '#22C55E' },
-      { max: 100, label: 'MOD', color: '#3B82F6' },
-      { max: 150, label: 'FAIR', color: '#F59E0B' },
-      { max: 9999, label: 'POOR', color: '#F43F5E' },
+      { max: 50, label: 'GOOD', color: '#81C995' },
+      { max: 100, label: 'MOD', color: '#8AB4F8' },
+      { max: 150, label: 'FAIR', color: '#FDD663' },
+      { max: 9999, label: 'POOR', color: '#F28B82' },
     ]);
     const c = envStyle(e.eco2, [
-      { max: 800, label: 'FRESH', color: '#22C55E' },
-      { max: 1000, label: 'OK', color: '#3B82F6' },
-      { max: 1500, label: 'STUFFY', color: '#F59E0B' },
-      { max: 99999, label: 'VENTILATE', color: '#F43F5E' },
+      { max: 800, label: 'FRESH', color: '#81C995' },
+      { max: 1000, label: 'OK', color: '#8AB4F8' },
+      { max: 1500, label: 'STUFFY', color: '#FDD663' },
+      { max: 99999, label: 'VENTILATE', color: '#F28B82' },
     ]);
 
     const tDelta = e.temp_delta !== null
-      ? `<span style="color:${e.temp_delta >= 0 ? '#F43F5E' : '#22C55E'};">${e.temp_delta >= 0 ? '▲ +' : '▼ '}${e.temp_delta.toFixed(1)}°</span> ${e.ref_label}`
+      ? `<span style="color:${e.temp_delta >= 0 ? '#F28B82' : '#81C995'};">${e.temp_delta >= 0 ? '▲ +' : '▼ '}${e.temp_delta.toFixed(1)}°</span> ${e.ref_label}`
       : 'Indoor sensor';
     const hDelta = e.hum_delta !== null
-      ? `<span style="color:${e.hum_delta >= 0 ? '#F59E0B' : '#22C55E'};">${e.hum_delta >= 0 ? '▲ +' : '▼ '}${e.hum_delta.toFixed(1)}%</span> ${e.ref_label}`
+      ? `<span style="color:${e.hum_delta >= 0 ? '#FDD663' : '#81C995'};">${e.hum_delta >= 0 ? '▲ +' : '▼ '}${e.hum_delta.toFixed(1)}%</span> ${e.ref_label}`
       : 'Relative humidity';
 
-    const tempBar = `background: linear-gradient(90deg, #3B82F6, #22C55E, #F59E0B, #F43F5E);`;
-
-    gridEl.innerHTML = `
-      <div class="env-card">
-        <div class="env-top">
+    areaEl.innerHTML = `
+      <div class="env-wide">
+        <div class="env-wide-top">
           <span class="env-name">TEMPERATURE</span>
-          <span class="env-badge" style="color:${t.color};border-color:${t.color};background:${t.color}22;">${t.label}</span>
+          <span class="env-badge" style="color:${t.color};border-color:${t.color}88;background:${t.color}1F;">${t.label}</span>
         </div>
-        <div class="env-value-row"><span class="env-val">${e.temp.toFixed(1)}</span><span class="env-unit">°C</span></div>
-        <div class="gauge-track" style="${tempBar}"><div class="gauge-marker" style="left:${clampPct(e.temp, 16, 40)}%;"></div></div>
+        <div class="env-wide-body">
+          <div><span class="env-val">${e.temp.toFixed(1)}</span><span class="env-unit">°C</span></div>
+          <div class="gauge-track" style="background:linear-gradient(90deg, #8AB4F8, #81C995, #FDD663, #F28B82);">
+            <div class="gauge-marker" style="left:${clampPct(e.temp, 16, 40)}%;"></div>
+          </div>
+        </div>
         <div class="env-foot">${tDelta}</div>
       </div>
 
-      <div class="env-card">
-        <div class="env-top">
+      <div class="env-wide">
+        <div class="env-wide-top">
           <span class="env-name">HUMIDITY</span>
-          <span class="env-badge" style="color:${h.color};border-color:${h.color};background:${h.color}22;">${h.label}</span>
+          <span class="env-badge" style="color:${h.color};border-color:${h.color}88;background:${h.color}1F;">${h.label}</span>
         </div>
-        <div class="env-value-row"><span class="env-val">${e.humidity.toFixed(1)}</span><span class="env-unit">%</span></div>
-        <div class="gauge-track"><div class="gauge-fill" style="width:${clampPct(e.humidity, 0, 100)}%;background:${h.color};"></div></div>
+        <div class="env-wide-body">
+          <div><span class="env-val">${e.humidity.toFixed(1)}</span><span class="env-unit">%</span></div>
+          <div class="gauge-track" style="background:linear-gradient(90deg, #8AB4F8, #81C995, #FDD663, #F28B82);">
+            <div class="gauge-marker" style="left:${clampPct(e.humidity, 0, 100)}%;"></div>
+          </div>
+        </div>
         <div class="env-foot">${hDelta}</div>
       </div>
 
-      <div class="env-card">
-        <div class="env-top">
-          <span class="env-name">IAQ</span>
-          <span class="env-badge" style="color:${q.color};border-color:${q.color};background:${q.color}22;">${q.label}</span>
+      <div class="env-pair">
+        <div class="env-mini">
+          <div class="env-wide-top">
+            <span class="env-name">IAQ</span>
+            <span class="env-badge" style="color:${q.color};border-color:${q.color}88;background:${q.color}1F;">${q.label}</span>
+          </div>
+          <div><span class="env-val">${e.iaq}</span><span class="env-unit">idx</span></div>
+          <div class="env-foot">TVOC: ${e.tvoc} ppb · ${q.label === 'GOOD' ? 'Fresh air' : q.label}</div>
         </div>
-        <div class="env-value-row"><span class="env-val">${e.iaq}</span><span class="env-unit">idx</span></div>
-        <div class="gauge-track"><div class="gauge-fill" style="width:${Math.max(8, clampPct(e.iaq, 0, 200))}%;background:${q.color};"></div></div>
-        <div class="env-foot">TVOC: ${e.tvoc} ppb · ${q.label === 'GOOD' ? 'Fresh air' : q.label}</div>
-      </div>
 
-      <div class="env-card">
-        <div class="env-top">
-          <span class="env-name">eCO2</span>
-          <span class="env-badge" style="color:${c.color};border-color:${c.color};background:${c.color}22;">${c.label}</span>
+        <div class="env-mini">
+          <div class="env-wide-top">
+            <span class="env-name">eCO2</span>
+            <span class="env-badge" style="color:${c.color};border-color:${c.color}88;background:${c.color}1F;">${c.label}</span>
+          </div>
+          <div><span class="env-val">${e.eco2}</span><span class="env-unit">ppm</span></div>
+          <div class="env-foot">Ventilation: ${c.label === 'FRESH' ? 'Good' : c.label}</div>
         </div>
-        <div class="env-value-row"><span class="env-val">${e.eco2}</span><span class="env-unit">ppm</span></div>
-        <div class="gauge-track"><div class="gauge-fill" style="width:${clampPct(e.eco2, 400, 2000)}%;background:${c.color};"></div></div>
-        <div class="env-foot">Ventilation: ${c.label === 'FRESH' ? 'Good' : c.label}</div>
       </div>
     `;
   } catch (err) {}
@@ -1259,21 +1341,29 @@ function renderWeather() {
   if (lastIndoorTemp !== null) {
     const diff = w.temp - lastIndoorTemp;
     const word = diff <= 0 ? 'cooler' : 'warmer';
-    cmp = `Outdoor vs Indoor: ${diff >= 0 ? '+' : ''}${diff.toFixed(1)} °C ${word}`;
+    cmp = `Outdoor is ${diff >= 0 ? '+' : ''}${diff.toFixed(1)}°C ${word} than indoor (${lastIndoorTemp.toFixed(1)}°C)`;
   }
   el.innerHTML = `
     <div class="weather-hdr">
       <span>${w.location} WEATHER</span>
       <span>${w.last_updated}</span>
     </div>
-    <div class="weather-body">
+    <div class="weather-main">
       ${weatherSvg(w.icon, w.is_day)}
       <div>
         <div class="weather-temp">${w.temp.toFixed(1)} °C</div>
-        <div class="weather-details">${w.condition} · Wind ${w.wind_kmh} km/h · Humidity ${w.humidity}%</div>
+        <div class="weather-cond">${w.condition}</div>
       </div>
     </div>
-    <div class="weather-compare">${cmp}</div>
+    <div class="weather-chips">
+      <span class="w-chip">💨 ${w.wind_kmh} km/h · ${w.wind_dir}</span>
+      <span class="w-chip">💧 ${w.humidity}% RH</span>
+      <span class="w-chip">🌧 ${w.precip_mm} mm</span>
+    </div>
+    <div class="weather-cmp">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 17 13.5 8.5 8.5 13.5 2 7"/><polyline points="16 17 22 17 22 11"/></svg>
+      <span>${cmp}</span>
+    </div>
   `;
 }
 
@@ -1306,18 +1396,16 @@ def admin_view():
 <title>Ticker Board Admin</title>
 <style>
   :root {
-    --blue: #1951FF;
-    --bg: #F4F6FA;
+    --blue: #1A73E8;
+    --bg: #F3F6FA;
     --card: #FFFFFF;
-    --text: #141824;
-    --muted: #6B7280;
-    --border: #E2E6EE;
-    --green: #00A854;
-    --magenta: #E6007B;
+    --text: #1F2937;
+    --muted: #5F6368;
+    --border: #D3DBE6;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
-    font-family: "Intel One Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: "Google Sans", "Roboto", system-ui, -apple-system, sans-serif;
     background: var(--bg);
     color: var(--text);
     padding-bottom: 40px;
@@ -1333,10 +1421,10 @@ def admin_view():
   header a {
     color: #fff;
     text-decoration: none;
-    font-size: 0.95rem;
-    padding: 6px 12px;
+    font-size: 0.92rem;
+    padding: 6px 14px;
     border: 1px solid rgba(255,255,255,0.45);
-    border-radius: 6px;
+    border-radius: 9999px;
   }
   .wrap {
     max-width: 820px;
@@ -1344,16 +1432,16 @@ def admin_view():
     padding: 0 20px;
     display: flex;
     flex-direction: column;
-    gap: 20px;
+    gap: 18px;
   }
   .panel {
     background: var(--card);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: 16px;
     padding: 20px 22px;
   }
   h2 {
-    font-size: 1rem;
+    font-size: 0.95rem;
     color: var(--muted);
     letter-spacing: 0.05em;
     margin-bottom: 14px;
@@ -1374,7 +1462,7 @@ def admin_view():
     width: 100%;
     padding: 10px 12px;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 10px;
     font-family: inherit;
     font-size: 0.95rem;
     background: #fff;
@@ -1387,7 +1475,8 @@ def admin_view():
   }
   label {
     display: block;
-    font-size: 0.8rem;
+    font-size: 0.78rem;
+    font-weight: 600;
     color: var(--muted);
     margin-bottom: 6px;
   }
@@ -1395,39 +1484,39 @@ def admin_view():
     display: flex;
     gap: 12px;
     align-items: center;
-    margin-top: 8px;
+    margin-top: 4px;
   }
   button {
-    padding: 10px 18px;
+    padding: 10px 20px;
     border: none;
-    border-radius: 8px;
+    border-radius: 9999px;
     font-family: inherit;
-    font-weight: 700;
-    font-size: 0.95rem;
+    font-weight: 600;
+    font-size: 0.92rem;
     cursor: pointer;
   }
   .btn-primary { background: var(--blue); color: #fff; }
   .btn-secondary { background: #E5E7EB; color: var(--text); }
-  #msg { font-size: 0.9rem; font-weight: 700; }
+  #msg { font-size: 0.9rem; font-weight: 600; }
   .status-line {
     display: flex;
     justify-content: space-between;
-    font-size: 0.88rem;
+    font-size: 0.86rem;
     color: var(--muted);
     margin-bottom: 8px;
   }
   pre {
     background: #F1F5F9;
     padding: 12px;
-    border-radius: 8px;
-    font-size: 0.85rem;
+    border-radius: 10px;
+    font-size: 0.84rem;
     overflow-x: auto;
   }
 </style>
 </head>
 <body>
   <header>
-    <div style="font-size:1.25rem;font-weight:700;">TICKER BOARD · ADMIN</div>
+    <div style="font-size:1.2rem;font-weight:700;">TICKER BOARD · ADMIN</div>
     <a href="/kiosk">Open Kiosk →</a>
   </header>
   <div class="wrap">
@@ -1498,7 +1587,7 @@ async function loadConfig() {
 
 async function saveConfig() {
   const msg = document.getElementById('msg');
-  msg.style.color = '#1951FF';
+  msg.style.color = '#1A73E8';
   msg.textContent = 'Saving...';
 
   const tickers = [];
@@ -1524,23 +1613,23 @@ async function saveConfig() {
   });
 
   if (r.ok) {
-    msg.style.color = '#00A854';
+    msg.style.color = '#1E6B3A';
     msg.textContent = 'Saved & refreshed!';
     loadConfig();
   } else {
     const err = await r.json().catch(() => ({}));
-    msg.style.color = '#E6007B';
+    msg.style.color = '#C5221F';
     msg.textContent = err.detail || 'Save failed';
   }
 }
 
 async function forceRefresh() {
   const msg = document.getElementById('msg');
-  msg.style.color = '#1951FF';
+  msg.style.color = '#1A73E8';
   msg.textContent = 'Refreshing...';
   const r = await fetch('/api/admin/refresh', {method: 'POST'});
   if (r.ok) {
-    msg.style.color = '#00A854';
+    msg.style.color = '#1E6B3A';
     msg.textContent = 'Quotes refreshed!';
     loadConfig();
   }
