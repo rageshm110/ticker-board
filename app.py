@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -9,7 +10,7 @@ from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, time as dtime
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -36,6 +37,10 @@ MQTT_BROKER = os.getenv("MQTT_BROKER", "192.168.0.176")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 MQTT_TOPIC = os.getenv("MQTT_TOPIC", "env/nicla")
 ENV_STALE_SEC = int(os.getenv("ENV_STALE_SEC", "60"))
+
+# Nicla Sense Env self-heating calibration
+NICLA_TEMP_OFFSET_C = float(os.getenv("NICLA_TEMP_OFFSET_C", "-2.8"))
+NICLA_COMPENSATE_RH = os.getenv("NICLA_COMPENSATE_RH", "true").lower() in ("1", "true", "yes")
 
 WEATHER_LAT = float(os.getenv("WEATHER_LAT", "10.1745"))
 WEATHER_LON = float(os.getenv("WEATHER_LON", "76.2248"))
@@ -131,6 +136,10 @@ last_updated: str = ""
 env_cache: dict = {
     "temp": 0.0,
     "humidity": 0.0,
+    "raw_temp": 0.0,
+    "raw_humidity": 0.0,
+    "temp_offset_c": NICLA_TEMP_OFFSET_C,
+    "compensate_rh": NICLA_COMPENSATE_RH,
     "iaq": 0,
     "tvoc": 0,
     "eco2": 0,
@@ -174,9 +183,35 @@ class AdminConfigIn(BaseModel):
 
 
 # ===================== Helpers =====================
+def calibrate_nicla_env(
+    raw_temp_c: float,
+    raw_rh: float,
+    temp_offset_c: float = NICLA_TEMP_OFFSET_C,
+    compensate_rh: bool = NICLA_COMPENSATE_RH,
+) -> tuple[float, float]:
+    """Apply PCB self-heating temperature offset and optionally preserve dew point for RH."""
+    corr_temp = round(raw_temp_c + temp_offset_c, 1)
+    if not compensate_rh:
+        return corr_temp, round(raw_rh, 1)
+
+    # Magnus formula to keep partial vapor pressure constant across the temperature offset
+    a, b = 17.625, 243.04
+    rh_clamped = min(100.0, max(1.0, raw_rh))
+    gamma_raw = math.log(rh_clamped / 100.0) + (a * raw_temp_c) / (b + raw_temp_c)
+    dew_point = (b * gamma_raw) / (a - gamma_raw)
+    gamma_corr = (a * dew_point) / (b + dew_point)
+    corr_rh = min(
+        100.0,
+        max(0.0, 100.0 * math.exp(gamma_corr - (a * corr_temp) / (b + corr_temp))),
+    )
+    return corr_temp, round(corr_rh, 1)
+
+
 def deg_to_compass(deg: float) -> str:
-    dirs = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
-            "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
+    dirs = [
+        "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+        "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
+    ]
     return dirs[int((deg + 11.25) / 22.5) % 16]
 
 
@@ -413,10 +448,19 @@ def _on_mqtt_message(client, userdata, msg):
     global last_env_ts
     try:
         payload = json.loads(msg.payload.decode("utf-8"))
-        temp = round(float(payload.get("temp", payload.get("temperature", env_cache["temp"]))), 1)
-        hum = round(float(payload.get("humidity", payload.get("hum", env_cache["humidity"]))), 1)
-        env_cache["temp"] = temp
-        env_cache["humidity"] = hum
+        raw_temp = float(payload.get("temp", payload.get("temperature", env_cache["raw_temp"])))
+        raw_hum = float(payload.get("humidity", payload.get("hum", env_cache["raw_humidity"])))
+
+        corr_temp, corr_hum = calibrate_nicla_env(
+            raw_temp, raw_hum, NICLA_TEMP_OFFSET_C, NICLA_COMPENSATE_RH
+        )
+
+        env_cache["raw_temp"] = round(raw_temp, 1)
+        env_cache["raw_humidity"] = round(raw_hum, 1)
+        env_cache["temp"] = corr_temp
+        env_cache["humidity"] = corr_hum
+        env_cache["temp_offset_c"] = NICLA_TEMP_OFFSET_C
+        env_cache["compensate_rh"] = NICLA_COMPENSATE_RH
         env_cache["iaq"] = int(float(payload.get("iaq", payload.get("indoor_air_quality", env_cache["iaq"]))))
         env_cache["tvoc"] = int(float(payload.get("tvoc", payload.get("voc", env_cache["tvoc"]))))
         env_cache["eco2"] = int(float(payload.get("eco2", payload.get("co2", env_cache["eco2"]))))
@@ -425,7 +469,7 @@ def _on_mqtt_message(client, userdata, msg):
         now_ts = time.time()
         last_env_ts = now_ts
         if not env_history or (now_ts - env_history[-1][0]) >= 30:
-            env_history.append((now_ts, temp, hum))
+            env_history.append((now_ts, corr_temp, corr_hum))
     except Exception as exc:
         logging.warning(f"MQTT parse error on {msg.topic}: {exc}")
 
